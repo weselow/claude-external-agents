@@ -126,6 +126,8 @@ agent-task submit --agent codex|glm --base <ref> --statement <файл> --reques
   зарегистрирован в репозитории (`git worktree list`), чист
   (`git status --porcelain` пуст, включая неотслеживаемые файлы), в нём
   выбрана ветка задачи и его HEAD равен базовому SHA; иначе `worktree_exists`.
+  Если передан `--worktree` на готовый worktree, а `--branch` нет, ветка задачи —
+  та, что выбрана в этом worktree (а не `<agent>/<task_id>`).
   Такой worktree и его ветка принадлежат вызывающему
   (`options.worktree_owner = "caller"`): runner их не удаляет — ни при откате
   `submit`, ни при `accept` и `abort`.
@@ -516,19 +518,24 @@ agent-task revise <task_id> --round <N> --request-id <id> --remarks <файл>
 - Каталог состояния `state_root` — вне каталога плагина, чтобы обновление
   плагина его не стёрло: на Windows `%LOCALAPPDATA%\agent-task`, на других ОС
   `$XDG_STATE_HOME/agent-task`, без этой переменной — `~/.local/state/agent-task`.
-  Переопределяется переменной `AGENT_TASK_STATE_DIR`, затем ключом
-  `state_root` конфига. Права — только пользователю. Внутри: `agent-task.db`,
+  Переопределяется только переменной `AGENT_TASK_STATE_DIR` (конфиг
+  пользователя сам лежит в `state_root`). Права — только пользователю. Внутри: `agent-task.db`,
   `events/`, `tasks/<task_id>/` с `task.json`, `statement.md` и каталогами `r<N>/`
   (`prompt.md`, `events.jsonl`, `stderr.log`, `runner.log`, `report.md`,
   `report.json`, `result.json`, файлы diff, `changed-files.json`, журналы
   `setup` и `verify`, файлы модуля).
 - Снимки промптов хранятся до приёмки и после неё — для воспроизведения.
-- Конфиг — `config/config.json` в каталоге плагина, путь можно задать
-  переменной `AGENT_TASK_CONFIG`:
+- Конфиг — два слоя, чтобы обновление плагина не стирало настройки
+  пользователя: `config/config.json` в каталоге плагина — значения по
+  умолчанию (поставляются с плагином, пользователь их не правит);
+  `<state_root>/config.json` — настройки пользователя, ключи поверх умолчаний.
+  Переменная `AGENT_TASK_CONFIG` задаёт путь к файлу пользователя вместо
+  `<state_root>/config.json`. `state_root` берётся из переменной
+  `AGENT_TASK_STATE_DIR` или по умолчанию (не из конфига, иначе он сам себя
+  ищет). Ключи:
 
 | Ключ | По умолчанию | Значение |
 |---|---|---|
-| `state_root` | `%LOCALAPPDATA%\agent-task` (раздел 11) | каталог состояния; переменная `AGENT_TASK_STATE_DIR` важнее |
 | `worktrees_root` | `<родитель репозитория>/.agent-worktrees` | для worktree по умолчанию |
 | `timeout_sec` | 3600 | предел раунда |
 | `stall_timeout_sec` | 0 (выключен) | предел без событий |
@@ -658,7 +665,8 @@ agent-task revise <task_id> --round <N> --request-id <id> --remarks <файл>
     без ключей; занятые ветка или путь — `branch_exists` / `worktree_exists`.
     Готовый чистый worktree на ветке задачи и базовом SHA принимается, `accept`
     и `abort` не удаляют ни его, ни ветку; грязный или на другом SHA —
-    `worktree_exists` (Т, решение 6, вопрос 10). Авто.
+    `worktree_exists`; с `--worktree` на готовый worktree без `--branch` ветка
+    берётся из worktree (Т, решение 6, вопрос 10). Авто.
 19. Ошибка синхронной части `submit` откатывает созданные ею ветку и
     worktree, задача — `failed` с `prepare`. Повтор с тем же `task_id` и новым
     `request_id` заменяет `failed`-задачу (`replaced_failed: true`), у задачи
