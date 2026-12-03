@@ -1,0 +1,67 @@
+// Shared helpers for runner tests: temp dirs, a private plugin copy and a CLI runner.
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+export const entry = path.join(repoRoot, 'runner', 'agent-task.mjs');
+const testDir = path.join(repoRoot, 'runner', 'test');
+
+/** Creates a temp dir removed after the test. */
+export function tmpDir(t, prefix = 'agent-task-test-') {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+/**
+ * Copies runner/ and config/ into a temp plugin root so a test can ship its own config/models.json
+ * or config/config.json without touching the real ones. Returns the copied entry script.
+ */
+export function pluginCopy(t, { models, config } = {}) {
+  const root = tmpDir(t, 'agent-task-plugin-');
+  for (const dir of ['runner', 'config']) {
+    fs.cpSync(path.join(repoRoot, dir), path.join(root, dir), { recursive: true, filter: src => !src.startsWith(testDir) });
+  }
+  if (models) fs.writeFileSync(path.join(root, 'config', 'models.json'), JSON.stringify(models));
+  if (config) fs.writeFileSync(path.join(root, 'config', 'config.json'), JSON.stringify(config));
+  return { root, entry: path.join(root, 'runner', 'agent-task.mjs') };
+}
+
+/** Clean environment for the runner: no user-level overrides leak in from the developer's shell. */
+export function cleanEnv(extra = {}) {
+  const env = { ...process.env };
+  delete env.AGENT_TASK_CONFIG;
+  delete env.AGENT_TASK_STATE_DIR;
+  return { ...env, ...extra };
+}
+
+/** Runs agent-task and parses its stdout, which must hold exactly one JSON object. */
+export function runCli(args, { entry: script = entry, env = {}, input, cwd } = {}) {
+  const r = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env: cleanEnv(env), input, cwd });
+  if (r.error) throw r.error;
+  let json;
+  try { json = JSON.parse(r.stdout); } catch { throw new Error('stdout is not one JSON object: ' + r.stdout + '\nstderr: ' + r.stderr); }
+  return { code: r.status, json, stdout: r.stdout, stderr: r.stderr };
+}
+
+/** git with an argument array, no shell; throws with stderr on failure. */
+export function git(cwd, ...args) {
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8' });
+  if (r.status !== 0) throw new Error('git ' + args.join(' ') + ': ' + r.stderr);
+  return r.stdout.trim();
+}
+
+/** Temp repository with one commit on master. */
+export function tmpRepo(t) {
+  const dir = tmpDir(t, 'agent-task-repo-');
+  git(dir, 'init', '-q', '-b', 'master');
+  git(dir, 'config', 'user.name', 'test');
+  git(dir, 'config', 'user.email', 'test@localhost');
+  fs.writeFileSync(path.join(dir, 'README.md'), 'test\n');
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', 'init');
+  return dir;
+}
