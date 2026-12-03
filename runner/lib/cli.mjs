@@ -10,6 +10,11 @@ import { openStore } from './store.mjs';
 
 export const TASK_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
+// task_id goes into branch, ref and directory names, so it must also be a valid git ref name part
+// (git check-ref-format): the pattern already excludes "/", "@{", "//" and a leading ".";
+// what is left to refuse is "..", an ending ".lock" (any case: the file system may ignore case) and an ending ".".
+export const isTaskId = id => TASK_ID_RE.test(id) && !id.includes('..') && !/\.lock$/i.test(id) && !id.endsWith('.');
+
 // Per command: flags (JSON key -> type), the positional field, required keys, allowed values, exclusive keys.
 // Types: string, bool, int (positive), path (resolved against cwd), list (repeatable string), task_id.
 const COMMANDS = {
@@ -62,7 +67,7 @@ const COERCE = {
     return v.map(x => COERCE.string(x, key));
   },
   task_id(v, key) {
-    if (!TASK_ID_RE.test(COERCE.string(v, key))) throw bad(`${key} "${v}" must match ${TASK_ID_RE.source}`);
+    if (!isTaskId(COERCE.string(v, key))) throw bad(`${key} "${v}" must match ${TASK_ID_RE.source} and must not contain ".." or end with ".lock" or "."`);
     return v;
   },
 };

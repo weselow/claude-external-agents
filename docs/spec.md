@@ -92,10 +92,12 @@
   `--wait`: раунд закончился не в `completed`.
 - Входные тексты — UTF-8, BOM и CRLF допускаются. Относительные пути считаются
   от текущего каталога. Пути в ответах абсолютные.
-- `task_id`: шаблон `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`. Задаёт вызывающий
-  (например, `CEA-12`) или runner: `T-<ГГГГММДД>-<6 hex>`. Входит в имена ветки,
-  ref и каталогов. Занятый `task_id` — `task_exists`, кроме задачи в `failed`
-  (раздел 4.2).
+- `task_id`: шаблон `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` и, сверх него, годное
+  имя части ссылки git (`git check-ref-format`): без `..`, без окончания `.lock`
+  (в любом регистре) и без точки в конце; `/`, `@{` и `//` шаблон и так не
+  пропускает. Иначе `bad_args`. Задаёт вызывающий (например, `CEA-12`) или
+  runner: `T-<ГГГГММДД>-<6 hex>`. Входит в имена ветки, ref и каталогов.
+  Занятый `task_id` — `task_exists`, кроме задачи в `failed` (раздел 4.2).
 - `request_id` обязателен для `submit` и `revise`, уникален для задачи (у
   `submit`) или раунда (у `revise`). Уникальность держит хранилище. Повтор
   возвращает существующую запись с `"duplicate": true` и ничего не запускает.
@@ -429,7 +431,9 @@ agent-task revise <task_id> --round <N> --request-id <id> --remarks <файл>
   часть `id` после последнего `/`. Не найдена — `unknown_model`;
   `enabled: false` — `bad_args`. Без `--model` — `default` раздела.
 - `--effort` — из `reasoning_levels` модели, иначе `bad_args`. Без ключа —
-  `default_level`. Пустой `reasoning_levels` — уровень не передаётся.
+  `default_level`; у модели с непустым `reasoning_levels` он обязателен и
+  входит в этот список, иначе ошибка `models.json` (`internal`). Пустой
+  `reasoning_levels` — уровень не передаётся.
 - Модель и усилие фиксируются в задаче при `submit` и не меняются на доработке.
 - Фактическую модель модуль сверяет, если CLI её сообщает. Не сообщает —
   `actual_model: null` и предупреждение `model_unverified`.
@@ -591,12 +595,12 @@ agent-task revise <task_id> --round <N> --request-id <id> --remarks <файл>
 
 | Функция | Вход | Выход |
 |---|---|---|
-| `resolveCli(config)` | настройки модуля | `{script, version}` или ошибка с понятным текстом |
-| `doctor(config)` | — | список проверок `{name, ok, detail}`: версия, вход в аккаунт, нужные файлы |
-| `envRules(config)` | — | `{strip: [префиксы], set: {имя: значение}}` |
-| `prepareLaunch(ctx)` | `{kind, round, task_id, prompt_path, prompt_chars, session_id, model, effort, worktree, round_dir, options}` | `{args, env, stdin: 'prompt' \| 'closed', cleanup: [пути]}` |
+| `resolveCli(cfg)` | `cfg = {settings, env}`: настройки модуля (`agents.<agent>` из конфига) и окружение runner | `{script, version}` или ошибка с понятным текстом |
+| `doctor(cfg)` | `cfg` | список проверок `{name, ok, detail}`: версия, вход в аккаунт, нужные файлы |
+| `envRules(cfg)` | `cfg` | `{strip: [префиксы], set: {имя: значение}}` |
+| `prepareLaunch(ctx)` | `{kind, round, task_id, prompt_path, prompt_chars, session_id, model, effort, worktree, round_dir, options, settings, cli, env}`: `settings` — как в `cfg`, `cli` — ответ `resolveCli`, `env` — окружение запуска после очистки | `{args, env, stdin: 'prompt' \| 'closed', cleanup: [пути]}` |
 | `parseLine(line, state)` | строка stdout | обновления: `session_id`, `actual_model`, `usage`, `final_text`, `outcome`, `warnings` |
-| `finish(ctx)` | код выхода, сигнал, накопленное `state`, путь `stderr.log` | `{status, reason, message, report_text, session_id, usage, context}` |
+| `finish(ctx)` | `{exit_code, signal, state, stderr_path, round_dir, worktree}`: код выхода, сигнал, накопленное `state`, путь `stderr.log`, каталог раунда и worktree | `{status, reason, message, report_text, session_id, usage, context}` |
 | `reportInstructions` | — | текст для `{{report_instructions}}` |
 | `supports` | — | `{disallow: bool}` |
 

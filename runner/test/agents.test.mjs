@@ -65,6 +65,14 @@ test('models: empty reasoning_levels means no effort; an explicit --effort then 
   assert.throws(() => resolveModel(MODELS, 'glm', { model: 'plain', effort: 'high' }), code('bad_args'));
 });
 
+test('models: a model with reasoning levels needs a default_level from them, else models.json is wrong (internal)', () => {
+  const section = model => ({ default: 'm', models: [{ id: 'm', aliases: [], enabled: true, ...model }] });
+  assert.throws(() => resolveModel({ glm: section({ reasoning_levels: ['low', 'high'] }) }, 'glm', {}), e => e.code === 'internal' && /default_level/.test(e.message));
+  assert.throws(() => resolveModel({ glm: section({ reasoning_levels: ['low', 'high'], default_level: 'max' }) }, 'glm', {}), code('internal'));
+  // an explicit --effort does not need the default
+  assert.equal(resolveModel({ glm: section({ reasoning_levels: ['low', 'high'] }) }, 'glm', { effort: 'low' }).effort, 'low');
+});
+
 test('models: an agent without models or default is unknown_model with a hint', () => {
   assert.throws(() => resolveModel(MODELS, 'codex', {}), e => e.code === 'unknown_model' && /config.models\.json/.test(e.message));
   assert.throws(() => resolveModel({}, 'glm', { model: 'x' }), code('unknown_model'));

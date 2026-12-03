@@ -46,8 +46,6 @@ test('parse: bad_args cases', () => {
     ['nope'],
     ['models'],
     ['models', 'nope'],
-    ['submit', '--input', 'x.json', '--wait'],
-    ['status', 'CEA-1', '--input', 'x.json'],
     ['submit', '--input'],
     ['status', '--bogus', 'x'],
     ['status'],
@@ -64,6 +62,30 @@ test('parse: bad_args cases', () => {
     ['revise', 'A', '--round', '1', '--request-id', 'r', '--remarks', 'f', '--new-session=yes'],
   ];
   for (const argv of bad) assert.throws(() => parseArgs(argv, io()), code('bad_args'), JSON.stringify(argv));
+});
+
+test('parse: --input cannot be mixed with other keys or arguments (an existing file, so only the mixing check can refuse)', t => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'in.json');
+  fs.writeFileSync(file, '{"agent": "glm", "base": "m", "statement": "s", "request_id": "r"}');
+  const mixed = e => e.code === 'bad_args' && /cannot be mixed/.test(e.message);
+  for (const argv of [['submit', '--input', file, '--wait'], ['submit', '--wait', '--input', file], ['submit', `--input=${file}`, '--wait'],
+    ['status', 'CEA-1', '--input', file], ['status', '--input', file, 'CEA-1']]) {
+    assert.throws(() => parseArgs(argv, io({ cwd: dir })), mixed, JSON.stringify(argv));
+  }
+  assert.throws(() => parseArgs(['status', '--input', '-', '--round', '2'], io()), mixed);
+});
+
+test('parse: task_id that git cannot take as a part of a ref name is bad_args (one rule per case)', () => {
+  const refused = [
+    ['A..B', 'two dots in a row'], ['..', 'only dots'], ['x.lock', 'ends with .lock'], ['X.LOCK', '.lock in any case'],
+    ['x.', 'ends with a dot'], ['.x', 'starts with a dot'], ['a@{b', 'has @{'], ['a//b', 'has //'], ['a/', 'ends with /'], ['a/b', 'has /'],
+  ];
+  for (const [id, why] of refused) assert.throws(() => parseArgs(['status', id], io()), code('bad_args'), `${id}: ${why}`);
+  assert.throws(() => parseArgs(['status', '--input', '-'], io({ readStdin: () => '{"task_id": "x.lock"}' })), code('bad_args'));
+  for (const id of ['CEA-12', 'T-20261203-1a2b3c', 'a.b', 'a.lockx', 'lock', 'v1.2-x_y']) {
+    assert.equal(parseArgs(['status', id], io()).opts.task_id, id);
+  }
 });
 
 test('parse: JSON input bad_args — not an object, unknown key, wrong types, invalid JSON', () => {

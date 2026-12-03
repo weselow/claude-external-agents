@@ -46,9 +46,17 @@ function findModel(list, wanted) {
     ?? list.find(m => norm(m.id.split('/').pop()) === w);
 }
 
+// Section 8: without --effort the model's default_level. Not in reasoning_levels is a mistake of models.json, not of the caller.
+function defaultLevel(model) {
+  if (!model.reasoning_levels.includes(model.default_level)) {
+    throw new RunnerError('internal', `config/models.json: model ${model.id} has reasoning_levels but its default_level ${JSON.stringify(model.default_level ?? null)} is not one of them`);
+  }
+  return model.default_level;
+}
+
 function pickEffort(model, effort) {
   const levels = model.reasoning_levels ?? [];
-  if (effort === undefined) return levels.length ? (model.default_level ?? levels.at(-1)) : null;
+  if (effort === undefined) return levels.length ? defaultLevel(model) : null;
   if (!levels.includes(effort)) {
     const allowed = levels.length ? `choose one of: ${levels.join(', ')}` : 'the model has no reasoning levels';
     throw new RunnerError('bad_args', `reasoning level "${effort}" is not supported by ${model.id}; ${allowed}`);
