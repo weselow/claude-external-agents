@@ -22,7 +22,7 @@ export function tmpDir(t, prefix = 'agent-task-test-') {
  */
 export function pluginCopy(t, { models, config } = {}) {
   const root = tmpDir(t, 'agent-task-plugin-');
-  for (const dir of ['runner', 'config']) {
+  for (const dir of ['runner', 'config', 'templates']) {
     fs.cpSync(path.join(repoRoot, dir), path.join(root, dir), { recursive: true, filter: src => !src.startsWith(testDir) });
   }
   if (models) fs.writeFileSync(path.join(root, 'config', 'models.json'), JSON.stringify(models));

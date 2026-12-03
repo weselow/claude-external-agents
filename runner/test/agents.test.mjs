@@ -19,13 +19,13 @@ const MODELS = {
 };
 const code = c => e => e.code === c;
 
-test('registry: codex and glm are known; an unknown agent is bad_args', async () => {
-  assert.deepEqual(agentNames().sort(), ['codex', 'glm']);
+test('registry: codex, glm and the test stand-in fake are known; an unknown agent is bad_args', async () => {
+  assert.deepEqual(agentNames().sort(), ['codex', 'fake', 'glm']);
   await assert.rejects(loadAdapter('nope'), code('bad_args'));
   await assert.rejects(loadAdapter('__proto__'), code('bad_args'));
 });
 
-for (const name of ['codex', 'glm']) {
+for (const name of ['codex', 'glm', 'fake']) {
   test(`contract: adapters/${name}.mjs exports the module interface (section 13)`, async () => {
     const mod = await loadAdapter(name);
     for (const [key, type] of Object.entries(ADAPTER_EXPORTS)) assert.equal(typeof mod[key], type, key);
@@ -81,6 +81,6 @@ test('models: an agent without models or default is unknown_model with a hint', 
 
 test('models: the shipped config/models.json loads and its defaults resolve', () => {
   const models = loadModels(path.join(repoRoot, 'config', 'models.json'));
-  for (const agent of agentNames()) assert.ok(models[agent], agent);
+  for (const agent of agentNames().filter(a => a !== 'fake')) assert.ok(models[agent], agent);
   assert.equal(resolveModel(models, 'glm', {}).model, 'account:zai-individual-coding-plan/GLM-5.4');
 });

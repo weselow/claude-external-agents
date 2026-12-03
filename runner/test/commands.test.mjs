@@ -81,7 +81,7 @@ test('models list: every agent with its default and models; --agent filters', t 
   const env = { AGENT_TASK_STATE_DIR: path.join(tmpDir(t), 's') };
   const all = runCli(['models', 'list'], { entry, env });
   assert.equal(all.code, 0);
-  assert.deepEqual(all.json, { ok: true, agents: MODELS });
+  assert.deepEqual(all.json, { ok: true, agents: { ...MODELS, fake: { default: null, models: [] } } });
   const glm = runCli(['models', 'list', '--agent', 'glm'], { entry, env });
   assert.deepEqual(glm.json, { ok: true, agents: { glm: MODELS.glm } });
   const bad = runCli(['models', 'list', '--agent', 'nope'], { entry, env });

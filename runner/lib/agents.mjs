@@ -8,6 +8,7 @@ import { RunnerError } from './errors.mjs';
 const ADAPTERS = Object.freeze({
   codex: '../adapters/codex.mjs',
   glm: '../adapters/glm.mjs',
+  fake: '../adapters/fake.mjs', // test stand-in over runner/test/fake-cli.mjs
 });
 
 export const agentNames = () => Object.keys(ADAPTERS);
