@@ -21,6 +21,16 @@ const NPM_SCRIPT = Object.freeze(['node_modules', '@openai', 'codex', 'bin', 'co
 // CODEX_PROBE_TIMEOUT_MS in the agent environment overrides the limit (the tests use it).
 const PROBE_TIMEOUT_MS = 30_000;
 const STDERR_TAIL = 2000;
+// "codex sandbox" tries the Windows sandbox without a model: a command that cannot start fails it.
+const SANDBOX_PROBE = Object.freeze(['sandbox', '--', 'cmd', '/c', 'exit', '0']);
+// Live run 2026-12-04: ~/.codex/.sandbox-bin was created by an elevated install; the CLI of a normal user cannot change
+// its permissions (helper_sandbox_lock_failed, SetNamedSecurityInfoW error 5), and no command of the model starts.
+const SANDBOX_HINT = 'the directory ~/.codex/.sandbox-bin belongs to Administrators, so the CLI cannot change its permissions: '
+  + 'rename it (say to .sandbox-bin.admin-owned-backup) and let the CLI create its own';
+// The model of the config is not in the catalog of the account (model_not_found, model_not_in_accessible_catalog).
+const MODEL_UNAVAILABLE = /model_not_found|model_not_in_accessible_catalog/;
+const MODEL_HINT = 'The model is not available for this account: choose another with --model (agent-task models list --agent codex), '
+  + 'or change "default" in config/models.json';
 
 /** @type {{disallow: boolean}} */
 export const supports = Object.freeze({ disallow: false });
@@ -87,25 +97,36 @@ function sandboxOf(settings = {}) {
   return sandbox;
 }
 
+/** {script, checks}: script is null when the CLI is not found. */
 function cliChecks(env) {
   let script;
   try { script = locate(env); } catch (e) {
-    return [{ name: 'cli', ok: false, detail: e.message }, { name: 'login', ok: false, detail: 'skipped: no codex CLI' }];
+    return { script: null, checks: [{ name: 'cli', ok: false, detail: e.message }, { name: 'login', ok: false, detail: 'skipped: no codex CLI' }] };
   }
   const version = probe(script, ['--version'], env);
   const login = probe(script, ['login', 'status'], env);
   // "Logged in using an API key - sk-…***": the part after " - " is a key fragment, it never goes out.
-  return [
+  return { script, checks: [
     { name: 'cli', ok: version.ok, detail: version.ok ? `${version.text} (${script})` : `${script}: --version failed: ${version.text}` },
     { name: 'login', ok: login.ok, detail: login.text.replace(/\s+-\s+.*$/, '') },
-  ];
+  ] };
+}
+
+/** Whether a command can start in the sandbox of the CLI (no model, no tokens). Windows only: elsewhere there is nothing to probe. */
+function sandboxRun(script, env) {
+  if (!script) return { name: 'sandbox_run', ok: false, detail: 'skipped: no codex CLI' };
+  if (process.platform !== 'win32') return { name: 'sandbox_run', ok: true, detail: 'skipped: the sandbox probe runs on Windows only' };
+  const r = probe(script, SANDBOX_PROBE, env);
+  return r.ok ? { name: 'sandbox_run', ok: true, detail: 'a command starts in the sandbox' }
+    : { name: 'sandbox_run', ok: false, detail: `${r.text}; ${SANDBOX_HINT}` };
 }
 
 /** @param {import('./interface.mjs').AdapterConfig} cfg @returns {import('./interface.mjs').Check[]} */
 export function doctor({ settings = {}, env = {} }) {
   let sandbox;
   try { sandbox = { name: 'sandbox', ok: true, detail: sandboxOf(settings) }; } catch (e) { sandbox = { name: 'sandbox', ok: false, detail: e.message }; }
-  return [...cliChecks(env), sandbox, { name: 'report_schema', ok: isFile(SCHEMA), detail: SCHEMA }];
+  const { script, checks } = cliChecks(env);
+  return [...checks, sandbox, sandboxRun(script, env), { name: 'report_schema', ok: isFile(SCHEMA), detail: SCHEMA }];
 }
 
 /** Common rules only: CODEX_HOME (login, sessions) is inherited. @returns {import('./interface.mjs').EnvRules} */
@@ -153,9 +174,26 @@ function usageOf(u) {
   return { input_tokens: count(u.input_tokens), output_tokens: count(u.output_tokens), cached_input_tokens: count(u.cached_input_tokens) };
 }
 
+const failureText = state => (state.failure_reason === 'model_unavailable' ? `${state.failure}\n${MODEL_HINT}` : state.failure);
+
 function failure(state, message) {
-  state.failure = typeof message === 'string' && message ? message : 'codex reported an error without a message';
-  return { outcome: { status: 'failed', reason: 'turn_failed', message: state.failure } };
+  const text = typeof message === 'string' && message ? message : 'codex reported an error without a message';
+  const unavailable = MODEL_UNAVAILABLE.test(text);
+  // An error event and the turn.failed after it come in a row: the one that names the model is not overwritten by a plainer one.
+  if (unavailable || state.failure_reason !== 'model_unavailable') {
+    state.failure = text;
+    state.failure_reason = unavailable ? 'model_unavailable' : 'turn_failed';
+  }
+  return { outcome: { status: 'failed', reason: state.failure_reason, message: failureText(state) } };
+}
+
+// Output of a command of the model (not its command line) that says the sandbox cannot start commands; once per round.
+function sandboxWarning(item, state) {
+  const output = Object.entries(item).filter(([key, value]) => key !== 'command' && typeof value === 'string').map(([, value]) => value).join('\n');
+  if (state.sandbox_warned || !output.includes('helper_sandbox_lock_failed')) return null;
+  state.sandbox_warned = true;
+  return { warnings: [{ code: 'sandbox_broken',
+    message: `commands of the model cannot start (helper_sandbox_lock_failed): ${SANDBOX_HINT}; check with: agent-task doctor --agent codex` }] };
 }
 
 /** @returns {import('./interface.mjs').LineUpdate|null} */
@@ -172,6 +210,7 @@ export function parseLine(line, state) {
       state.usage = usageOf(ev.usage) ?? state.usage ?? null;
       return state.usage ? { usage: state.usage } : {};
     case 'item.completed':
+      if (ev.item?.type === 'command_execution') return sandboxWarning(ev.item, state);
       if (ev.item?.type !== 'agent_message' || typeof ev.item.text !== 'string') return null;
       state.final_text = ev.item.text;
       return { final_text: ev.item.text };
@@ -196,14 +235,14 @@ function exitText(exit_code, signal, stderr_path) {
 
 /**
  * Preliminary table of appendix А: exit 0 and turn.completed — completed; turn.failed or an error event —
- * turn_failed; another exit or a signal — cli_error (exit codes of a signal stop are unknown, so never
+ * turn_failed (model_unavailable when it names model_not_found or model_not_in_accessible_catalog); another exit or a signal — cli_error (exit codes of a signal stop are unknown, so never
  * terminated); exit 0 without turn.completed — no_result.
  * @param {import('./interface.mjs').FinishContext} ctx @returns {import('./interface.mjs').Outcome}
  */
 export function finish({ exit_code, signal, state, stderr_path, round_dir }) {
   const base = { report_text: lastMessage(round_dir) ?? state.final_text ?? null, session_id: state.session_id ?? null,
     usage: state.usage ?? null, context: null };
-  if (state.failure) return { ...base, status: 'failed', reason: 'turn_failed', message: state.failure };
+  if (state.failure) return { ...base, status: 'failed', reason: state.failure_reason, message: failureText(state) };
   if (signal || exit_code !== 0) return { ...base, status: 'failed', reason: 'cli_error', message: exitText(exit_code, signal, stderr_path) };
   if (!state.turn_completed) return { ...base, status: 'failed', reason: 'no_result', message: null };
   return { ...base, status: 'completed', reason: null, message: null };

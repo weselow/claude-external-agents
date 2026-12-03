@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isAlive } from '../lib/proc.mjs';
+import { openStore } from '../lib/store.mjs';
 
 export const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const entry = path.join(repoRoot, 'runner', 'agent-task.mjs');
@@ -17,6 +19,19 @@ export async function until(cond, ms = 10_000, step = 100) {
     await new Promise(r => setTimeout(r, step));
   }
   return Boolean(await cond());
+}
+
+/**
+ * A worker may still be exiting after --wait returned; it holds the state root as its cwd, so the temp dirs wait
+ * for it. Register it with t.after before tmpDir: hooks run in order.
+ */
+export async function workersGone(state) {
+  if (!fs.existsSync(path.join(state, 'agent-task.db'))) return;
+  const store = openStore(state);
+  let pids;
+  try { pids = store.listTasks().flatMap(task => store.listRounds(task.task_id)).map(r => r.worker_pid).filter(Boolean); }
+  finally { store.close(); }
+  await until(() => pids.every(pid => !isAlive(pid)), 10_000);
 }
 
 /** Creates a temp dir removed after the test. */

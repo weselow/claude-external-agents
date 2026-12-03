@@ -6,7 +6,9 @@
 // Steps: {"print": <object|string>} a stdout line; {"stderr": <text>}; {"write": {"path", "content"}} a file
 // relative to cwd; {"sleep": <ms>}; {"last_message": <text>} the file after -o/--output-last-message, as
 // codex writes the final message there; {"exit": <code>} ends at once with that code.
-// "hang": {"on": "version"|"login"}: that service call never ends (the caller's time limit stops it).
+// "sandbox": {"text", "exit"}: what `sandbox -- <command>` prints (stderr when the exit is not 0) and exits with; by default
+// it is silent, exit 0. "service_record": a file where every service call appends its argv as one JSON line.
+// "hang": {"on": "version"|"login"|"sandbox"}: that service call never ends (the caller's time limit stops it).
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -14,7 +16,8 @@ const argv = process.argv.slice(2);
 const file = process.env.AGENT_FAKE_SCENARIO;
 const scenario = file && fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
 
-const serviceCall = argv[0] === '--version' ? 'version' : argv[0] === 'login' ? 'login' : null;
+const serviceCall = argv[0] === '--version' ? 'version' : argv[0] === 'login' ? 'login' : argv[0] === 'sandbox' ? 'sandbox' : null;
+if (serviceCall && scenario.service_record) fs.appendFileSync(scenario.service_record, JSON.stringify(argv) + '\n');
 if (serviceCall && scenario.hang?.on === serviceCall) {
   setTimeout(() => {}, 60000);
 } else if (argv[0] === '--version') {
@@ -23,6 +26,10 @@ if (serviceCall && scenario.hang?.on === serviceCall) {
   const login = scenario.login ?? { text: 'Logged in using ChatGPT', exit: 0 };
   (login.exit ? process.stderr : process.stdout).write(login.text + '\n');
   process.exitCode = login.exit ?? 0;
+} else if (argv[0] === 'sandbox') {
+  const { text = '', exit = 0 } = scenario.sandbox ?? {};
+  if (text) (exit ? process.stderr : process.stdout).write(text + '\n');
+  process.exitCode = exit;
 } else if (argv[0] === 'exec') {
   await runExec();
 } else {

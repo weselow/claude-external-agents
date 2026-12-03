@@ -7,10 +7,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { COMMANDS } from '../lib/cli.mjs';
 import { mergeConfig, readJsonFile } from '../lib/config.mjs';
-import { isAlive } from '../lib/proc.mjs';
-import { openStore } from '../lib/store.mjs';
 import { REPORT } from './fixtures.mjs';
-import { git, pluginCopy, repoRoot, runCli, tmpDir, tmpRepo, until } from './helpers.mjs';
+import { git, pluginCopy, repoRoot, runCli, tmpDir, tmpRepo, workersGone } from './helpers.mjs';
 
 const SKILL_DIR = path.join(repoRoot, 'skills', 'agent-task');
 const SKILL = path.join(SKILL_DIR, 'SKILL.md');
@@ -63,16 +61,6 @@ const reportText = report => 'Готово.\n\x60\x60\x60json\n' + JSON.stringif
 const roundSteps = (file, report) => [{ print: { type: 'session', id: 'sess-1' } }, { write: { path: file, content: file + '\n' } },
   { print: { type: 'result', text: reportText(report) } }];
 const REVISED = { ...REPORT, remarks_addressed: [{ item: 'замечание 1', resolution: 'исправлено' }] };
-
-// A worker may still be exiting after --wait returned; it holds the state root as its cwd, so the temp dirs wait for it.
-async function workersGone(state) {
-  if (!fs.existsSync(path.join(state, 'agent-task.db'))) return;
-  const store = openStore(state);
-  let pids;
-  try { pids = store.listTasks().flatMap(task => store.listRounds(task.task_id)).map(r => r.worker_pid).filter(Boolean); }
-  finally { store.close(); }
-  await until(() => pids.every(pid => !isAlive(pid)), 10_000);
-}
 
 /** A temp repository with origin/master, the statement and remarks files the examples name, and a plugin copy. */
 function setup(t) {
@@ -169,7 +157,7 @@ test('plugin manifest lets Claude Code find the skill', () => {
 
 test('SKILL.md examples cover the orchestrator commands', () => {
   const names = new Set(commandExamples(readSkill()).map(a => a[0]));
-  for (const c of ['submit', 'status', 'result', 'revise', 'accept', 'abort']) assert.ok(names.has(c), 'no example of ' + c);
+  for (const c of ['submit', 'status', 'result', 'revise', 'accept', 'abort', 'list']) assert.ok(names.has(c), 'no example of ' + c);
   for (const argv of commandExamples(readSkill()).filter(a => a[0] === 'submit' || a[0] === 'revise')) {
     assert.ok(argv.includes('--wait'), 'submit and revise examples wait in the background: ' + argv.join(' '));
   }

@@ -364,6 +364,34 @@ test('glm finish: codes 129, 130, 143 and a signal are terminated', t => {
   assert.deepEqual([finishWith(t, { exit_code: null, signal: 'SIGTERM' }).status, finishWith(t, { exit_code: null, signal: 'SIGTERM' }).reason], ['terminated', 'SIGTERM']);
 });
 
+// CEA-13, check 27 (live run 2026-12-04): the login files are there, the login itself has expired.
+const LOGIN_ERROR = 'Error: project_token_login_failed (traceId: tr_9)';
+
+test('check 27, glm finish: project_token_login_failed in stderr is failed/login_required, with the way to sign in', t => {
+  const o = finishWith(t, { lines: [ev.title()], exit_code: 1, stderr: 'ZCode Built-in updated 50 source=CDN\n' + LOGIN_ERROR + '\n' });
+  assert.deepEqual([o.status, o.reason, o.session_id], ['failed', 'login_required', SESSION]);
+  assert.ok(o.message.includes(LOGIN_ERROR), 'the CLI text stays: ' + o.message);
+  assert.match(o.message, /tools\/zcli\/zcli\.cmd login zai/);
+});
+
+test('check 27, glm finish: the same code in a turn.failed event is login_required, with any exit code', t => {
+  const failed = ev.failed('project_token_login_failed: sign in again');
+  for (const exit_code of [0, 1]) {
+    const o = finishWith(t, { lines: [ev.title(), failed], exit_code });
+    assert.deepEqual([o.status, o.reason], ['failed', 'login_required'], 'exit ' + exit_code);
+    assert.match(o.message, /project_token_login_failed: sign in again/);
+    assert.match(o.message, /zcli\.cmd login zai/);
+  }
+});
+
+test('check 27, glm finish: the words in the output of a tool or in a finished round are not a login failure', t => {
+  const mention = ev.tool('Bash', { command: 'rg project_token_login_failed runner' });
+  assert.equal(finishWith(t, { lines: [ev.title(), mention, ev.completed(), ev.result('Нашёл project_token_login_failed в коде')] }).status, 'completed');
+  const other = finishWith(t, { lines: [ev.title()], exit_code: 1, stderr: 'Error: provider rejected the request\n' });
+  assert.equal(other.reason, 'cli_error');
+  assert.equal(other.message, 'Error: provider rejected the request');
+});
+
 // ---- through the worker ----
 
 /** A store with glm tasks; the CLI is fake-zcode.mjs, the home with ~/.zcode is a temp one. */
@@ -569,6 +597,16 @@ test('glm through the worker: a failing CLI is failed/cli_error with its Error: 
   const res = s.result('CEA-F', 1);
   assert.deepEqual([res.status, res.reason, res.exit_code], ['failed', 'cli_error', 1]);
   assert.equal(res.message, 'Error: provider rejected the request (traceId: tr_9)');
+});
+
+test('check 27 through the worker: an expired CLI login ends the round as failed/login_required', t => {
+  const s = setup(t);
+  s.addTask('CEA-G', { statement: 'x' });
+  s.scenario('CEA-G', [{ stderr: LOGIN_ERROR }, { exit: 1 }]);
+  s.worker('CEA-G', s.open('CEA-G'));
+  const res = s.result('CEA-G', 1);
+  assert.deepEqual([res.status, res.reason, res.exit_code], ['failed', 'login_required', 1]);
+  assert.match(res.message, /zcli\.cmd login zai/);
 });
 
 // ---- check 20 with the shipped config/models.json ----
