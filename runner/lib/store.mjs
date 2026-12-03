@@ -171,8 +171,24 @@ export class Store {
     return this.tx(() => {
       const task = this.#requireTask(task_id);
       if (task.state !== 'open') throw new RunnerError('task_closed', `task ${task_id} is ${task.state}`);
-      this.db.prepare('UPDATE tasks SET state = ?, reason = ?, closed_at = ? WHERE task_id = ?').run(state, reason, this.now(), task_id);
-      return this.getTask(task_id);
+      return this.#setState(task_id, state, reason);
+    });
+  }
+
+  #setState(task_id, state, reason) {
+    this.db.prepare('UPDATE tasks SET state = ?, reason = ?, closed_at = ? WHERE task_id = ?').run(state, reason, this.now(), task_id);
+    return this.getTask(task_id);
+  }
+
+  /**
+   * failed/prepare for a submit lost before round 1 (section 12), decided on fresh data in one transaction:
+   * only while the task is still open, has no rounds and is the same record (created_at). Else null.
+   */
+  failLostPrepare(task_id, created_at) {
+    return this.tx(() => {
+      const task = this.getTask(task_id);
+      if (task?.state !== 'open' || task.created_at !== created_at || this.lastRound(task_id)) return null;
+      return this.#setState(task_id, 'failed', 'prepare');
     });
   }
 

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  assertWorktreeFree, deleteBranch, messageCommit, moveBranch, prepareWorktree, removeWorktree, repoLock, repoRoot, resolveBase,
+  assertWorktreeFree, deleteBranch, leftoverPrepare, messageCommit, moveBranch, prepareWorktree, removeWorktree, repoLock, repoRoot, resolveBase,
   rollbackPrepare, snapshot, snapshotRef, worktreeBusy, writeDiffs,
 } from '../lib/git.mjs';
 import { openStore } from '../lib/store.mjs';
@@ -264,6 +264,14 @@ test('check 19: rollback removes the own branch and worktree and never the calle
   assert.ok(fs.existsSync(wt));
   assert.equal(git(repo, 'rev-parse', 'refs/heads/CEA-1'), base, 'caller branch kept');
   assert.equal(worktreePaths(repo).length, 2);
+});
+
+test('leftoverPrepare (R4): a --worktree from the caller is never the runner\'s, even at the default path on the task branch', t => {
+  const { repo, base } = repoIn(t);
+  const own = prepareWorktree({ repo, task_id: 'T1', agent: 'glm', base_sha: base });
+  const left = leftoverPrepare({ repo, task_id: 'T1', agent: 'glm' });
+  assert.ok(left && same(left.worktree, own.worktree), 'without --worktree the default pair is the runner\'s');
+  assert.equal(leftoverPrepare({ repo, task_id: 'T1', agent: 'glm', worktree: own.worktree }), null);
 });
 
 test('check 19: a failed worktree add leaves no branch behind', t => {

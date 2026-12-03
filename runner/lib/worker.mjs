@@ -547,6 +547,16 @@ function eventOf(task, res, event_id) {
 
 // ---- reconciliation (section 12) ----
 
+// Tests stop a command at a named point to change the state under it (AGENT_TASK_TEST_HOLD_AT, section 13):
+// it writes <AGENT_TASK_TEST_HOLD_FILE>.reached and waits, up to 30 s, until the test creates the file itself.
+function testHold(env, at) {
+  const file = env.AGENT_TASK_TEST_HOLD_FILE;
+  if (env.AGENT_TASK_TEST_HOLD_AT !== at || !file) return;
+  fs.writeFileSync(file + '.reached', '');
+  const cell = new Int32Array(new SharedArrayBuffer(4));
+  for (const end = Date.now() + 30_000; !fs.existsSync(file) && Date.now() < end;) Atomics.wait(cell, 0, 0, 50);
+}
+
 /**
  * For every queued or running round: a result.json without a final status is finished from the file;
  * a lost round (dead worker, heartbeat older than 120 s, or no heartbeat and created over 120 s ago)
@@ -564,18 +574,25 @@ export async function reconcile(ctx, store = ctx.store()) {
 }
 
 // A submit that died after the task record and before round 1: failed/prepare, so the same task_id can be
-// submitted again (replaced_failed). The repository lock is held from failTask to the end of the rollback,
+// submitted again (replaced_failed). The repository lock is held from the decision to the end of the rollback,
 // so a new submit of the same task_id cannot create its worktree in between and lose it to this rollback.
+// The lock is tried, never awaited: a command (status --wait above all) must not hang on reconciliation;
+// a held lock puts the task off to the next call.
 function failLostPrepare(ctx, store, task) {
   if (!prepareLost(task, null, ctx.env)) return;
+  testHold(ctx.env, 'reconcile.prepare_lost');
   const log = journal(path.join(taskDir(ctx.stateRoot(), task.task_id), 'runner.log'), { task_id: task.task_id, round: null, command: ctx.command });
   try {
-    git.repoLock(store, task.repo)(() => {
-      store.failTask(task.task_id, 'prepare');
+    git.repoLock(store, task.repo, { waitMs: 0 })(() => {
+      // The list was read before the lock: a slow submit may have opened round 1 since, or a new one replaced the task.
+      if (!store.failLostPrepare(task.task_id, task.created_at)) {
+        log({ level: 'info', event: 'reconcile.prepare_lost_stale', created_at: task.created_at });
+        return;
+      }
       log({ level: 'warn', event: 'reconcile.prepare_lost', created_at: task.created_at, branch: task.branch, worktree: task.worktree });
       rollbackLostPrepare(ctx, task, log);
     });
-  } catch (e) { // another command finished it first (task_closed) or holds the lock (busy): the next call retries
+  } catch (e) { // another command holds the lock (busy): the next call retries
     log({ level: 'warn', event: 'reconcile.prepare_lost_skipped', message: e.message });
   }
 }

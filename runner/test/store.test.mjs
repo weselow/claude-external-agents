@@ -141,6 +141,25 @@ test('store: task transitions only from open; closed tasks are task_closed', t =
   assert.throws(() => store.closeTask('A-1', 'open'), e => e.code === 'internal');
 });
 
+test('store (R3): failLostPrepare fails only a task still open, without rounds and with the same created_at', t => {
+  const { store, now } = setup(t);
+  const a = store.createTask({ ...TASK, task_id: 'A-1' }).task;
+  const b = store.createTask({ ...TASK, task_id: 'A-2', request_id: 'req-2' }).task;
+  store.openRound('A-2', { request_id: 'r-1', kind: 'first', after_round: 0 });
+  assert.equal(store.failLostPrepare('A-2', b.created_at), null, 'round 1 opened meanwhile');
+  assert.equal(store.getTask('A-2').state, 'open');
+  store.failTask('A-1', 'prepare');
+  now.advance(5);
+  const c = store.createTask({ ...TASK, task_id: 'A-1', request_id: 'req-3' }).task;
+  assert.equal(store.failLostPrepare('A-1', a.created_at), null, 'replaced by a new submit');
+  assert.equal(store.getTask('A-1').state, 'open');
+  assert.equal(store.failLostPrepare('none', a.created_at), null);
+  const failed = store.failLostPrepare('A-1', c.created_at);
+  assert.equal(failed.state, 'failed');
+  assert.equal(failed.reason, 'prepare');
+  assert.equal(store.failLostPrepare('A-1', c.created_at), null, 'already closed');
+});
+
 test('store: openRound preconditions — not_found, task_closed, busy, stale_round, max_rounds, a session for revise', t => {
   const { store } = setup(t);
   assert.throws(() => store.openRound('none', { request_id: 'x', kind: 'first', after_round: 0 }), e => e.code === 'not_found');

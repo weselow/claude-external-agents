@@ -641,7 +641,12 @@ agent-task revise <task_id> --round <N> --request-id <id> --remarks <файл>
   и ветку `<agent>/<task_id>`. Ветку и worktree, названные вызывающим
   (`--branch`, `--worktree`), и готовый worktree вызывающего не трогает; имена,
   которые дал вызывающий, задача хранит с самого начала (`options.requested`).
-  Перевод и откат идут под блокировкой репозитория. Ошибка отката — предупреждение
+  Перевод и откат идут под блокировкой репозитория. Сверка её не ждёт: занята —
+  задача откладывается до следующего вызова (`reconcile.prepare_lost_skipped`), чтобы
+  команды, особенно опрос `--wait`, не висели на сверке. Под блокировкой задача
+  перечитывается: перевод только если она всё ещё `open`, раундов нет и
+  `created_at` тот же (медленный `submit` мог открыть раунд 1, новый — заменить
+  задачу); иначе ничего не делается. Ошибка отката — предупреждение
   `reconcile.prepare_rollback` в `runner.log` и stderr, задача всё равно
   `failed`. Так повтор `submit` с тем же `task_id` проходит
   (`replaced_failed`); до срока задача — `wait`.
@@ -689,7 +694,10 @@ agent-task revise <task_id> --round <N> --request-id <id> --remarks <файл>
 `AGENT_TASK_TEST_LOST_AFTER_MS`, срок подготовки `submit` —
 `AGENT_TASK_TEST_PREPARE_LIMIT_MS`; без них — 15 с, 120 с и 120 с;
 `AGENT_TASK_TEST_KILL_AT=prepare.worktree` убивает `submit` сразу после создания
-worktree, до записи его имён в задачу (прерванный `submit` для проверки сверки); опрос `--wait` —
+worktree, до записи его имён в задачу (прерванный `submit` для проверки сверки);
+`AGENT_TASK_TEST_HOLD_AT=reconcile.prepare_lost` с `AGENT_TASK_TEST_HOLD_FILE=<файл>`
+останавливает сверку между чтением списка задач без раундов и блокировкой: она
+пишет `<файл>.reached` и ждёт (до 30 с), пока тест не создаст `<файл>`; опрос `--wait` —
 `AGENT_TASK_TEST_POLL_MS`, без неё — 2 с. Скрипт — `agents.fake.script`, промпт через stdin или
 аргументом (`agents.fake.prompt`: `stdin` | `arg`).
 

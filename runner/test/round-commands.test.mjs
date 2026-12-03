@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { mergeConfig, readJsonFile } from '../lib/config.mjs';
+import { repoLock } from '../lib/git.mjs';
 import { isAlive, killTree } from '../lib/proc.mjs';
 import { openStore } from '../lib/store.mjs';
 import { NASTY, NASTY_NORMALIZED, REPORT } from './fixtures.mjs';
@@ -573,6 +574,60 @@ test('prepare_lost: a rollback that fails is a warning in runner.log, the task i
   assert.equal(entry.level, 'warn');
   assert.ok(entry.errors.length > 0, JSON.stringify(entry));
   git(s.repo, 'worktree', 'unlock', ownWorktree(s));
+});
+
+// A reconciliation stopped by the test hook after it read the open tasks without rounds and before it takes
+// the repository lock (AGENT_TASK_TEST_HOLD_AT, section 13); change() alters the task meanwhile.
+async function heldReconcile(s, change) {
+  const hold = path.join(s.dir, 'hold');
+  const { done: ended } = s.start(['status', ID], { ...PREPARE_LIMIT, AGENT_TASK_TEST_HOLD_AT: 'reconcile.prepare_lost', AGENT_TASK_TEST_HOLD_FILE: hold });
+  assert.ok(await until(() => fs.existsSync(hold + '.reached')), 'reconciliation stopped at the hold');
+  change();
+  fs.writeFileSync(hold, '');
+  const r = await ended;
+  assert.equal(r.code, 0);
+}
+
+test('prepare_lost (R3): a slow submit that opens round 1 while reconciliation waits keeps its task, worktree and branch', async t => {
+  const s = setup(t);
+  await killedSubmit(s);
+  await sleep(2000);
+  await heldReconcile(s, () => withStore(s.state, st => st.openRound(ID, { request_id: 'req-1', kind: 'first', after_round: 0 })));
+  assert.equal(s.task().state, 'open');
+  assert.ok(fs.existsSync(ownWorktree(s)));
+  assert.ok(hasBranch(s, 'fake/' + ID));
+});
+
+test('prepare_lost (R3): a task replaced under the same task_id while reconciliation waits is not failed', async t => {
+  const s = setup(t);
+  interruptedSubmit(s);
+  await sleep(2000);
+  await heldReconcile(s, () => withStore(s.state, st => {
+    st.failTask(ID, 'prepare');
+    st.createTask({ task_id: ID, request_id: 'req-new', agent: 'fake', repo: s.repo, base_ref: 'master', model: MODEL_A, effort: null,
+      title: 'T', timeout_sec: 60, max_rounds: 5, setup: null, verify: [], options: {} });
+  }));
+  assert.equal(s.task().state, 'open', 'the new submit may still be preparing round 1');
+  assert.equal(s.task().reason, null);
+});
+
+test('prepare_lost (R5): reconciliation does not wait for a held repository lock; the next call fails the task', async t => {
+  const s = setup(t);
+  interruptedSubmit(s);
+  await sleep(2000);
+  const key = repoLock(null, s.repo).key;
+  withStore(s.state, st => assert.equal(st.tryAcquireRepoLock(key, process.pid), true));
+  const t0 = Date.now();
+  const held = s.cli(['status', ID], PREPARE_LIMIT);
+  const took = Date.now() - t0;
+  assert.equal(held.code, 0, held.stderr);
+  assert.ok(took < 15_000, `status waited ${took} ms for the lock`);
+  assert.equal(held.json.task.state, 'open');
+  assert.equal(held.json.next_action, 'abort');
+  withStore(s.state, st => st.releaseRepoLock(key, process.pid));
+  const free = s.cli(['status', ID], PREPARE_LIMIT);
+  assert.equal(free.code, 0, free.stderr);
+  assert.equal(free.json.task.state, 'failed');
 });
 
 test('prepare_lost (R1): nextAction of an open task without rounds past the limit is abort, with the prepare_lost warning', async () => {
