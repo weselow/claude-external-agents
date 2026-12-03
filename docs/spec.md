@@ -123,7 +123,7 @@ agent-task submit --agent codex|glm --base <ref> --statement <файл> --reques
   берёт, только если ключа нет: ветка `<agent>/<task_id>`, worktree
   `<родитель репозитория>/.agent-worktrees/<имя репозитория>/<task_id>`.
   Существующая ветка — `branch_exists`, существующий непустой путь —
-  `worktree_exists`. Исключение — готовый worktree (так работает
+  `worktree_exists`. Исключение — готовый worktree, переданный через `--worktree` (так работает
   claude-protocol: `.worktrees/<ID>` с веткой `<ID>`): он принимается, если
   зарегистрирован в репозитории (`git worktree list`), чист
   (`git status --porcelain` пуст, включая неотслеживаемые файлы), в нём
@@ -243,7 +243,8 @@ agent-task revise <task_id> --round <N> --request-id <id> --remarks <файл>
 
 - Предусловия: задача `open`, иначе `task_closed`; идёт раунд — `busy`; раунд
   `--round` не закончен — `not_finished`; снимок раунда лежит в
-  `refs/agent-task/<task_id>/r<N>`.
+  `refs/agent-task/<task_id>/r<N>` (нет его или он не совпал со `snapshot_sha` раунда —
+  `not_found`).
 - Коммит для ветки: без `--message` — сам снимок (сообщение
   `agent-task <task_id> r<N>`); с `--message` (поле `message` в `--input`) —
   новый коммит `commit-tree` с деревом и родителем снимка и этим сообщением
@@ -256,7 +257,18 @@ agent-task revise <task_id> --round <N> --request-id <id> --remarks <файл>
   С `--keep-worktree` и у готового worktree вызывающего (раздел 4.2) он
   остаётся, дальше им распоряжается вызывающий.
 - Процессы, оставленные моделью, держат worktree — `worktree_busy` (проверка
-  до перевода ветки), ничего не меняется.
+  до перевода ветки), ничего не меняется. Проверка — переименование каталога
+  worktree туда и обратно: Windows не даёт переименовать каталог, который
+  держит процесс (отказ `EBUSY` или `EPERM`, код ОС — в сообщении; отказ
+  `EACCES` — не процессы, а права: `internal`). Вне Windows переименование
+  удаётся всегда, там проверки нет. Worktree, который остаётся, не проверяется.
+- Прерванная проверка (runner убит между переименованиями, обратное не
+  удалось) оставляет каталог `<worktree>.busy-check-<hex>`. `accept` и `abort`
+  первым делом возвращают его на место — предупреждение `worktree_restored`;
+  таких каталогов несколько или worktree уже на месте — `internal` с путями,
+  ничего не меняется.
+- Worktree нет на месте — ветка переводится `update-ref`, предупреждение
+  `worktree_missing`.
 - Задача — `accepted`. Push и слияние — за вызывающим.
 
 ### 4.7 abort
@@ -264,9 +276,13 @@ agent-task revise <task_id> --round <N> --request-id <id> --remarks <файл>
 `abort <task_id> [--delete-branch]`:
 
 - Задача `open`, иначе `task_closed`. Идущий раунд останавливается (дерево
-  процессов), раунд — `cancelled`.
+  процессов), раунд — `cancelled` с `reason=abort`, снимком `…/aborted`,
+  diff раунда и событием. Тот же снимок получает и ref раунда
+  `refs/agent-task/<task_id>/r<N>`: повторный `abort` перезаписывает
+  `…/aborted`, а снимок отменённого раунда остаётся под ссылкой.
 - Снимок текущего состояния — в `refs/agent-task/<task_id>/aborted`; снимки
-  раундов остаются.
+  раундов остаются. Worktree нет на месте — снимка нет, предупреждение
+  `worktree_missing`; оставленный проверкой занятости каталог — как в 4.6.
 - Worktree удаляется (`git worktree remove --force`), кроме готового worktree
   вызывающего. Занят процессами — `worktree_busy`, ничего не удалено, задача
   остаётся `open`; повторный `abort` доделывает.
@@ -336,7 +352,8 @@ agent-task revise <task_id> --round <N> --request-id <id> --remarks <файл>
     `finally`, при любом исходе.
 
 Журнал runner — `r<N>/runner.log`, строки JSON `{ts, level, event, task_id, round, duration_ms, …}`
-на каждый запуск процесса и git-команду. `task_id` и `round` связывают записи,
+на каждый запуск процесса и git-команду; у `accept` и `abort` —
+`tasks/<task_id>/runner.log`. `task_id` и `round` связывают записи,
 как `trace_id`. Содержимое конфигов провайдеров, учётные данные и промпты в
 журнал не пишутся.
 
@@ -402,7 +419,8 @@ agent-task revise <task_id> --round <N> --request-id <id> --remarks <файл>
 - На раунд: `diff.full.patch` (база → снимок), `diff.round.patch`
   (предыдущий снимок или база → снимок), `diff.stat.txt`, `diff.check.txt`
   (`git diff --check`), `changed-files.json` (статус, путь, добавлено,
-  удалено). Patch — `--binary --no-color`, концы строк не трогаются.
+  удалено). Stat, `--check` и `changed-files.json` — по полному diff
+  (база → снимок), без поиска переименований. Patch — `--binary --no-color`, концы строк не трогаются.
 - Worktree хранится до `accept` или `abort`; удаляется только после проверки,
   что снимок лежит в ref.
 
