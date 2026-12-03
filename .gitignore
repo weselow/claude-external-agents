@@ -1,0 +1,6 @@
+node_modules/
+# состояние runner и учётные данные — никогда в репозиторий
+state/
+*.secret
+credentials.json
+.env

@@ -1,0 +1,13 @@
+{
+  "name": "claude-external-agents",
+  "owner": {
+    "name": "weselow"
+  },
+  "plugins": [
+    {
+      "name": "claude-external-agents",
+      "source": "./",
+      "description": "Навык agent-task: задачи сторонним агентам из Claude Code."
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "name": "claude-external-agents",
+  "version": "0.0.1",
+  "description": "Поручать задачи сторонним агентам (Codex, GLM и другим) из Claude Code: отдельный worktree, отчёт, diff, доработка в той же сессии.",
+  "author": {
+    "name": "weselow"
+  }
+}
