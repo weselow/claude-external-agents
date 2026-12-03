@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { envValue, isFile, probeCli, windowsCommandLineLength, WINDOWS_COMMAND_LINE_MAX } from './common.mjs';
 
 const CHECKED_VERSION = '0.18.3';
 const DEFAULT_MAX_INLINE = 30_000;
@@ -27,14 +27,6 @@ export const supports = Object.freeze({ disallow: true });
 export const reportInstructions = "В конце ответа — ровно один блок кода `json` с отчётом по схеме.";
 
 // ---- paths of ~/.zcode (appendix Б) ----
-
-// Windows names variables case-insensitively ("Path"); a plain object from cfg.env does not.
-function envValue(env, name) {
-  const key = Object.keys(env ?? {}).find(k => k.toUpperCase() === name);
-  return key === undefined ? undefined : env[key];
-}
-
-const isFile = file => { try { return fs.statSync(file).isFile(); } catch { return false; } };
 
 function homeOf(env) {
   const order = process.platform === 'win32' ? ['USERPROFILE', 'HOME'] : ['HOME', 'USERPROFILE'];
@@ -137,15 +129,7 @@ function locate(env) {
 }
 
 /** node <script> --version with a time limit: {ok, text}. */
-function probeVersion(script, env) {
-  const ms = Number(envValue(env, 'ZCODE_PROBE_TIMEOUT_MS'));
-  const limit = Number.isFinite(ms) && ms > 0 ? ms : PROBE_TIMEOUT_MS;
-  const r = spawnSync(process.execPath, [script, '--version'], { encoding: 'utf8', env, windowsHide: true, timeout: limit });
-  if (r.error?.code === 'ETIMEDOUT') return { ok: false, text: `no answer within ${limit} ms, stopped` };
-  if (r.error) return { ok: false, text: r.error.message };
-  const text = `${r.stdout ?? ''}\n${r.stderr ?? ''}`.split(/\r?\n/).map(l => l.trim()).find(Boolean) ?? '';
-  return { ok: r.status === 0, text: r.status === 0 ? text : `${text || 'no output'} (exit ${r.status ?? r.signal})` };
-}
+const probeVersion = (script, env) => probeCli(script, ['--version'], env, { timeoutVar: 'ZCODE_PROBE_TIMEOUT_MS', defaultMs: PROBE_TIMEOUT_MS });
 
 /** @param {import('./interface.mjs').AdapterConfig} cfg @returns {import('./interface.mjs').CliInfo} */
 export function resolveCli({ env = {} }) {
@@ -203,11 +187,16 @@ function inlineLimit(settings = {}) {
   return max;
 }
 
-// zcode reads no stdin: the text goes as the --prompt value, or, past the limit, as an attached file (check 2).
-function promptArgs(ctx) {
+// zcode reads no stdin: the text goes as the --prompt value, or, past the limit, as an attached file (check 2). The
+// limit is also the command line itself: on Windows Node quotes every argument and a quote in the text becomes \",
+// so a text under max_inline_prompt_chars may still not fit CreateProcessW (ENAMETOOLONG). The Windows rule is applied
+// everywhere: it is stricter than the POSIX limits, and the choice stays the same on every machine.
+function promptArgs(ctx, rest) {
   const text = fs.readFileSync(ctx.prompt_path, 'utf8');
   if (text.startsWith('/')) throw new Error('glm: the prompt starts with "/": zcode would take it as a slash command');
-  if (text.length <= inlineLimit(ctx.settings)) return ['-p', text];
+  const inline = ['-p', text];
+  const line = windowsCommandLineLength([process.execPath, ctx.cli?.script ?? '', ...inline, ...rest]);
+  if (text.length <= inlineLimit(ctx.settings) && line <= WINDOWS_COMMAND_LINE_MAX) return inline;
   const note = `${text.split('\n')[0]}\n\nЗадача целиком — во вложенном файле ${path.basename(ctx.prompt_path)}: прочитай его полностью и выполни.`;
   return ['-p', note, '--attach', ctx.prompt_path];
 }
@@ -236,8 +225,8 @@ function selectModel(ctx) {
 export function prepareLaunch(ctx) {
   const resume = ctx.kind === 'revise' ? ['--resume', valueArg(ctx.session_id, 'the session id to resume')] : [];
   const disallow = ctx.options?.disallow !== undefined ? ['--disallowed-tools', valueArg(ctx.options.disallow, '--disallow')] : [];
-  const args = [...promptArgs(ctx), ...resume, '--cwd', ctx.worktree, '--output-format', 'stream-json', '--mode', 'yolo',
-    '--agent-always-background', 'off', ...disallow];
+  const rest = [...resume, '--cwd', ctx.worktree, '--output-format', 'stream-json', '--mode', 'yolo', '--agent-always-background', 'off', ...disallow];
+  const args = [...promptArgs(ctx, rest), ...rest];
   // Only a new session takes a model; a resumed one keeps its own.
   const selection = ctx.kind === 'revise' ? { env: {}, cleanup: [] } : selectModel(ctx);
   launchedWorktree = ctx.worktree;

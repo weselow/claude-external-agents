@@ -193,10 +193,6 @@ export class Store {
   }
 
   /**
-   * failed/prepare for a submit lost before round 1 (section 12), decided on fresh data in one transaction:
-   * only while the task is still open, has no rounds and is the same record (created_at). Else null.
-   */
-  /**
    * Rollback of submit (section 4.2): failed/prepare for the task and its round 1, in one transaction and only
    * on the record that submit created (owner = its request_id); round 1 only if that submit opened it.
    * Returns the task, or null when the record is another submit's (or gone). A task already failed stays as it is.
@@ -211,6 +207,10 @@ export class Store {
     });
   }
 
+  /**
+   * failed/prepare for a submit lost before round 1 (section 12), decided on fresh data in one transaction:
+   * only while the task is still open, has no rounds and is the same record (created_at). Else null.
+   */
   failLostPrepare(task_id, created_at) {
     return this.tx(() => {
       const task = this.getTask(task_id);

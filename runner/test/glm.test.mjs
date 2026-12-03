@@ -2,10 +2,11 @@
 // The real model never runs here: the live run is CEA-7. Checks of section 14 for glm: 1, 2, 9, 11, 20, 22.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import * as glm from '../adapters/glm.mjs';
+import { windowsCommandLineLength, WINDOWS_COMMAND_LINE_MAX } from '../adapters/common.mjs';
 import { loadModels, resolveModel } from '../lib/agents.mjs';
 import { mergeConfig, readJsonFile } from '../lib/config.mjs';
 import { openStore } from '../lib/store.mjs';
@@ -239,6 +240,20 @@ test('glm prepareLaunch: check 2 — a prompt over max_inline_prompt_chars goes 
   assert.equal(glm.prepareLaunch(exact).args.includes('--attach'), false, 'exactly the limit still goes inline');
   const small = launchCtx(t, { text: 'я'.repeat(101), settings: { max_inline_prompt_chars: 100 } });
   assert.equal(glm.prepareLaunch(small).args[2], '--attach', 'the limit comes from settings');
+});
+
+test('glm prepareLaunch: R1 — a prompt under max_inline_prompt_chars whose quoted command line would not fit goes as --attach', t => {
+  const text = '[agent-task:CEA-T r1] Задача\n' + 'a'.repeat(26000) + '"'.repeat(3900);
+  assert.ok(text.length < 30000, 'under the limit by length');
+  if (process.platform === 'win32') {
+    assert.equal(spawnSync(process.execPath, ['-e', '0', '--', text]).error?.code, 'ENAMETOOLONG', 'inline it would not start');
+  }
+  const ctx = launchCtx(t, { text });
+  const plan = glm.prepareLaunch(ctx);
+  assert.deepEqual(plan.args.slice(2, 4), ['--attach', ctx.prompt_path]);
+  assert.ok(windowsCommandLineLength([process.execPath, ctx.cli.script, ...plan.args]) <= WINDOWS_COMMAND_LINE_MAX);
+  const plain = launchCtx(t, { text: '[agent-task:CEA-T r1] Задача\n' + 'a'.repeat(29000) });
+  assert.equal(glm.prepareLaunch(plain).args.includes('--attach'), false, 'a plain prompt of the same size still goes inline');
 });
 
 test('glm prepareLaunch: --disallow becomes --disallowed-tools; a value read as a key is refused', t => {
