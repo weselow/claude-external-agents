@@ -9,17 +9,22 @@ const ADAPTERS = Object.freeze({
   codex: '../adapters/codex.mjs',
   glm: '../adapters/glm.mjs',
 });
+// The test stand-in over runner/test/fake-cli.mjs (section 13). Users never see it: it is registered only
+// while the tests set AGENT_TASK_TEST_ADAPTERS=1, so --agent fake, models list and doctor leave it out.
+const TEST_ADAPTERS = Object.freeze({ fake: '../adapters/fake.mjs' });
 
-export const agentNames = () => Object.keys(ADAPTERS);
+const registry = () => (process.env.AGENT_TASK_TEST_ADAPTERS === '1' ? { ...ADAPTERS, ...TEST_ADAPTERS } : ADAPTERS);
+
+export const agentNames = () => Object.keys(registry());
 
 export function assertAgent(name) {
-  if (!Object.hasOwn(ADAPTERS, name)) throw new RunnerError('bad_args', `unknown agent "${name}"; choose one of: ${agentNames().join(', ')}`);
+  if (!Object.hasOwn(registry(), name)) throw new RunnerError('bad_args', `unknown agent "${name}"; choose one of: ${agentNames().join(', ')}`);
 }
 
 /** Imports the module and checks it implements the interface (runner/adapters/interface.mjs). */
 export async function loadAdapter(name) {
   assertAgent(name);
-  const mod = await import(new URL(ADAPTERS[name], import.meta.url));
+  const mod = await import(new URL(registry()[name], import.meta.url));
   const missing = Object.entries(ADAPTER_EXPORTS).filter(([key, type]) => typeof mod[key] !== type).map(([key]) => key);
   if (missing.length) throw new RunnerError('internal', `agent module ${name} lacks: ${missing.join(', ')}`);
   return mod;

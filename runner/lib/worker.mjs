@@ -1,13 +1,597 @@
-// Worker: one round (docs/spec.md, sections 5, 12). Layout stub from CEA-8; CEA-10 fills it
-// (names below are a proposal). reconcile() runs before each command that reads round states (section 12).
-const TASK = 'CEA-10';
-import { notImplemented } from './errors.mjs';
+// Worker: one round (docs/spec.md, sections 5, 10, 12), and reconciliation of rounds whose worker is gone.
+// A round always runs in its own detached worker process; --wait only polls the store, so the round
+// outlives the orchestrator's command and session.
+// cancel/abort stop the CLI tree and finish the round as cancelled themselves; the worker then sees a
+// terminal status in the store and records that status, event_id and snapshot in result.json instead of its own.
+import { randomUUID } from 'node:crypto';
+import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
+import { loadAdapter } from './agents.mjs';
+import { RunnerError } from './errors.mjs';
+import * as git from './git.mjs';
+import { isAlive, killTree, spawnDetached } from './proc.mjs';
+import { buildPrompt, loadReportSchema, parseReport } from './prompt.mjs';
+import { TERMINAL_STATUSES } from './store.mjs';
 
-/** Detached worker process; returns its pid for rounds.worker_pid. */
-export function spawnWorker(ctx, task_id, round) { throw notImplemented('worker.spawnWorker', TASK); }
+const HEARTBEAT_MS = 15_000;
+const LOST_AFTER_MS = 120_000;
+// Tests shorten the liveness timings (AGENT_TASK_TEST_HEARTBEAT_MS, AGENT_TASK_TEST_LOST_AFTER_MS);
+// without them a round gets the values of section 12.
+function timings(env = {}) {
+  const ms = (value, fallback) => (Number(value) > 0 ? Number(value) : fallback);
+  return { heartbeat: ms(env.AGENT_TASK_TEST_HEARTBEAT_MS, HEARTBEAT_MS), lostAfter: ms(env.AGENT_TASK_TEST_LOST_AFTER_MS, LOST_AFTER_MS) };
+}
+// After the CLI exits, a grandchild may still hold its stdout open; do not wait for it longer than this.
+const EXIT_GRACE_MS = 5_000;
+const EVENT_SAVE_MS = 1_000;
+const CONTEXT_HIGH = 0.7;
+const SUMMARY_CHARS = 600;
+const VERIFY_TIMEOUT_DEFAULT = 900;
+const POSIX = process.platform !== 'win32';
+// Statuses the runner itself decides over what the module said (section 12).
+const FORCED = {
+  timeout: { status: 'timeout', reason: null },
+  stalled: { status: 'stalled', reason: null },
+  model_mismatch: { status: 'failed', reason: 'model_mismatch' },
+};
 
-/** Body of `agent-task worker`: setup, prompt, CLI, snapshot, verify, result.json, finishRound. */
-export function runRound(ctx, task_id, round) { throw notImplemented('worker.runRound', TASK); }
+export const taskDir = (stateRoot, task_id) => path.join(stateRoot, 'tasks', task_id);
+export const roundDir = (stateRoot, task_id, round) => path.join(taskDir(stateRoot, task_id), `r${round}`);
+const norm = s => String(s).trim().toLowerCase();
 
-/** Finishes rounds whose worker is gone (lost_process) or whose result.json exists (section 12). */
-export function reconcile(ctx) { throw notImplemented('worker.reconcile', TASK); }
+/** Writes through a temporary file and a rename, so a reader never sees half a file. */
+function writeAtomic(file, text) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, text);
+  fs.renameSync(tmp, file);
+}
+
+/** runner.log of a round: JSON lines {ts, level, event, task_id, round, ...}. Never prompts, configs or secrets. */
+function roundLog(dir, task_id, round) {
+  const file = path.join(dir, 'runner.log');
+  return (level, event, fields = {}) => {
+    const line = JSON.stringify({ ts: new Date().toISOString(), level, event, task_id, round, ...fields });
+    // A detached worker has no other place to report to; a log it cannot write must not stop the round.
+    try { fs.mkdirSync(dir, { recursive: true }); fs.appendFileSync(file, line + '\n'); } catch { /* see above */ }
+  };
+}
+
+/**
+ * Starts `agent-task worker` detached (section 5) and writes its pid into the round at once, so
+ * reconciliation does not take a fresh queued round for a lost one. Returns the pid.
+ */
+export function spawnWorker(ctx, task_id, round) {
+  const store = ctx.store(); // also makes sure the state root, the worker's cwd, exists
+  const entry = path.join(ctx.pluginRoot, 'runner', 'agent-task.mjs');
+  // cwd is the state root, not the caller's directory: a long-lived process must not hold that one.
+  const pid = spawnDetached(entry, ['worker', '--task', task_id, '--round', String(round)], { env: ctx.env, cwd: ctx.stateRoot() });
+  store.updateRound(task_id, round, { worker_pid: pid });
+  return pid;
+}
+
+// ---- environment (section 5, step 3) ----
+
+/** Removes CLAUDE* and the module's prefixes (case-insensitive, as Windows names are), except env_keep. */
+function stripEnv(env, prefixes, keep = []) {
+  const up = s => s.toUpperCase();
+  const strip = ['CLAUDE', ...prefixes].map(up);
+  const kept = new Set(keep.map(up));
+  const out = {};
+  const removed = [];
+  for (const [name, value] of Object.entries(env)) {
+    if (strip.some(p => up(name).startsWith(p)) && !kept.has(up(name))) removed.push(name);
+    else out[name] = value;
+  }
+  return { env: out, removed };
+}
+
+// ---- one round ----
+
+/**
+ * Body of `agent-task worker`: setup, prompt, CLI, snapshot, verify, result.json, final status and event.
+ * A round that already left queued (a second or late worker) is left alone: {skipped: true}.
+ */
+export async function runRound(ctx, task_id, n) {
+  const store = ctx.store();
+  const task = store.getTask(task_id);
+  if (!task || !store.getRound(task_id, n)) throw new RunnerError('not_found', `round ${n} of task ${task_id} not found`);
+  const dir = roundDir(ctx.stateRoot(), task_id, n);
+  fs.mkdirSync(dir, { recursive: true });
+  const log = roundLog(dir, task_id, n);
+  const start = store.startRound(task_id, n, { worker_pid: process.pid });
+  if (!start.changed) {
+    log('warn', 'worker.skipped', { status: start.round.status });
+    return { task_id, round: n, status: start.round.status, skipped: true };
+  }
+  log('info', 'worker.start', { pid: process.pid });
+  const r = newRun(ctx, task, start.round, dir, log);
+  // The heartbeat goes on until the final status is written: snapshot and verify may take minutes,
+  // and reconciliation must not take a live round for a lost one meanwhile.
+  const beat = setInterval(() => heartbeat(r), timings(ctx.env).heartbeat);
+  let status;
+  try { status = await executeAndConclude(r); } finally { clearInterval(beat); }
+  log('info', 'worker.end', { status, duration_ms: Date.now() - Date.parse(start.round.started_at) });
+  return { task_id, round: n, status };
+}
+
+async function executeAndConclude(r) {
+  try { await execute(r); } catch (e) {
+    r.outcome = { status: 'failed', reason: 'internal', message: e.message };
+    r.log('error', 'worker.error', { message: e.message, stack: e.stack });
+  } finally {
+    cleanup(r);
+  }
+  return conclude(r, { verify: true });
+}
+
+function newRun(ctx, task, round, dir, log) {
+  return { ctx, store: ctx.store(), task, round, dir, log, cfg: null, adapter: null, outcome: null, exit: null, stop: null,
+    warnings: [], checks: { setup: null, verify: [] }, env_removed: [], cleanupFiles: [], shellEnv: null,
+    live: { state: {}, session_id: round.session_id ?? null, actual_model: null, usage: null, final_text: null, savedEventAt: 0 } };
+}
+
+function heartbeat(r) {
+  try { r.store.updateRound(r.task.task_id, r.round.round, { heartbeat_at: r.store.now() }); }
+  catch (e) { r.log('warn', 'heartbeat.failed', { message: e.message }); }
+}
+
+function cleanup(r) {
+  for (const file of r.cleanupFiles) {
+    try { fs.rmSync(file, { force: true, recursive: true }); } catch (e) { r.log('warn', 'cleanup.failed', { file, message: e.message }); }
+  }
+}
+
+async function execute(r) {
+  r.cfg = r.ctx.config();
+  r.adapter = await loadAdapter(r.task.agent);
+  const cfg = { settings: r.cfg.agents?.[r.task.agent] ?? {}, env: r.ctx.env };
+  const rules = await r.adapter.envRules(cfg);
+  r.shellEnv = stripEnv(r.ctx.env, [], r.cfg.env_keep).env;
+  if (r.round.kind === 'first' && r.task.setup) {
+    r.checks.setup = await runShell(r, r.task.setup, 'setup.log');
+    if (!r.checks.setup.passed) {
+      r.outcome = { status: 'failed', reason: 'setup', message: `setup exited with ${r.checks.setup.exit_code}` };
+      return;
+    }
+  }
+  let cli;
+  try { cli = await r.adapter.resolveCli(cfg); } catch (e) {
+    r.outcome = { status: 'failed', reason: 'spawn', message: e.message };
+    r.log('error', 'cli.resolve_failed', { message: e.message });
+    return;
+  }
+  const stripped = stripEnv(r.ctx.env, rules.strip ?? [], r.cfg.env_keep);
+  r.env_removed = stripped.removed;
+  const env = { ...stripped.env, ...rules.set };
+  const prompt = writePrompt(r);
+  const plan = await r.adapter.prepareLaunch(launchContext(r, cfg, cli, env, prompt));
+  r.cleanupFiles = plan.cleanup ?? [];
+  await launch(r, cli, plan, { ...env, ...plan.env }, prompt);
+}
+
+function launchContext(r, cfg, cli, env, prompt) {
+  const { task, round } = r;
+  let session_id = null;
+  if (round.kind === 'revise') {
+    session_id = r.store.getRound(task.task_id, round.round - 1)?.session_id ?? null;
+    if (!session_id) throw new RunnerError('internal', `round ${round.round} continues a session, but round ${round.round - 1} has none`);
+  }
+  return { kind: round.kind, round: round.round, task_id: task.task_id, prompt_path: prompt.path, prompt_chars: prompt.chars,
+    session_id, model: task.model, effort: task.effort, worktree: task.worktree, round_dir: r.dir, options: task.options,
+    settings: cfg.settings, cli, env };
+}
+
+// ---- prompt (section 6) ----
+
+function writePrompt(r) {
+  const { task, round } = r;
+  const read = file => fs.readFileSync(file, 'utf8');
+  const text = buildPrompt({
+    templatesDir: path.join(r.ctx.pluginRoot, 'templates'), kind: round.kind, task_id: task.task_id, round: round.round,
+    title: task.title ?? '', report_instructions: r.adapter.reportInstructions,
+    statement: round.kind === 'revise' ? undefined : read(path.join(taskDir(r.ctx.stateRoot(), task.task_id), 'statement.md')),
+    remarks: round.kind === 'first' ? undefined : read(path.join(r.dir, 'remarks.md')),
+    diff_stat: round.kind === 'new_session' ? worktreeStat(r) : undefined,
+  });
+  const file = path.join(r.dir, 'prompt.md');
+  fs.writeFileSync(file, text);
+  return { path: file, chars: text.length };
+}
+
+function gitText(r, args) {
+  const t0 = Date.now();
+  const res = spawnSync('git', ['-C', r.task.worktree, ...args], { encoding: 'utf8', windowsHide: true });
+  r.log(res.status === 0 ? 'info' : 'error', 'git', { args: args.slice(0, 2), exit_code: res.status, duration_ms: Date.now() - t0 });
+  if (res.status !== 0) throw new RunnerError('internal', `git ${args.join(' ')}: ${res.error?.message ?? res.stderr.trim()}`);
+  return res.stdout;
+}
+
+/** Stat of everything in the worktree against the base: tracked changes and untracked files (new_session). */
+function worktreeStat(r) {
+  const tracked = gitText(r, ['diff', '--stat', '--no-color', r.task.base_sha]).trimEnd();
+  const untracked = gitText(r, ['ls-files', '--others', '--exclude-standard']).split('\n').filter(Boolean).map(f => ` ${f} (новый файл)`);
+  return [tracked, ...untracked].filter(Boolean).join('\n') || '(изменений нет)';
+}
+
+// ---- the CLI process (sections 5 and 9) ----
+
+async function launch(r, cli, plan, env, prompt) {
+  const fds = { err: fs.openSync(path.join(r.dir, 'stderr.log'), 'w'), events: fs.openSync(path.join(r.dir, 'events.jsonl'), 'a') };
+  const t0 = Date.now();
+  try {
+    const child = startCli(r, cli, plan, env, fds);
+    if (!child) return;
+    if (plan.stdin === 'prompt') {
+      child.stdin.on('error', e => r.log('warn', 'cli.stdin_failed', { message: e.message }));
+      child.stdin.end(fs.readFileSync(prompt.path));
+    }
+    r.exit = await watch(r, child, fds);
+    r.log(r.exit.error ? 'error' : 'info', 'cli.exit', { exit_code: r.exit.code ?? null, signal: r.exit.signal ?? null,
+      stop: r.stop, error: r.exit.error?.code ?? null, duration_ms: Date.now() - t0 });
+    r.outcome = await moduleOutcome(r);
+  } finally {
+    fs.closeSync(fds.err);
+    fs.closeSync(fds.events);
+  }
+}
+
+function startCli(r, cli, plan, env, fds) {
+  let child;
+  try {
+    child = spawn(process.execPath, [cli.script, ...plan.args], { cwd: r.task.worktree, env, windowsHide: true, detached: POSIX,
+      stdio: [plan.stdin === 'prompt' ? 'pipe' : 'ignore', 'pipe', fds.err] });
+  } catch (e) {
+    r.outcome = spawnFailure(e);
+    r.log('error', 'cli.spawn_failed', { code: e.code ?? null, message: e.message });
+    return null;
+  }
+  if (child.pid) {
+    // spawn() returns once CreateProcess is done, so this time is the creation time within milliseconds;
+    // proc.isAlive allows a few seconds of difference. On Windows libuv puts the child into the worker's
+    // job object: if the worker dies, the CLI and its non-detached children go with it; reconcile stops
+    // a CLI that is still alive.
+    const fields = { cli_pid: child.pid, cli_started_at: new Date().toISOString() };
+    r.store.updateRound(r.task.task_id, r.round.round, fields);
+    r.log('info', 'cli.start', { pid: child.pid, script: cli.script, version: cli.version ?? null, args_count: plan.args.length });
+  }
+  return child;
+}
+
+const spawnFailure = e => ({ status: 'failed', reason: 'spawn', message: `${e.code ? e.code + ': ' : ''}${e.message}` });
+
+/** Splits a byte stream into UTF-8 lines; a multi-byte character cut between chunks stays whole. */
+function lineSplitter(onLine) {
+  const decoder = new StringDecoder('utf8');
+  let buf = '';
+  return {
+    push(chunk) {
+      buf += decoder.write(chunk);
+      for (let i = buf.indexOf('\n'); i >= 0; i = buf.indexOf('\n')) {
+        onLine(buf.slice(0, i));
+        buf = buf.slice(i + 1);
+      }
+    },
+    end() {
+      buf += decoder.end();
+      if (buf) onLine(buf);
+      buf = '';
+    },
+  };
+}
+
+/** Feeds stdout lines to the module, keeps the time limits; resolves {code, signal} or {error} for a failed spawn. */
+function watch(r, child, fds) {
+  return new Promise(resolve => {
+    const timers = startTimers(r, child);
+    const lines = lineSplitter(line => onLine(r, child, line));
+    let exited = null;
+    let grace = null;
+    let settled = false;
+    const done = extra => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(grace);
+      timers.stop();
+      lines.end();
+      resolve({ ...exited, ...extra });
+    };
+    child.stdout.on('data', chunk => {
+      fs.writeSync(fds.events, chunk);
+      lines.push(chunk);
+      timers.touch();
+    });
+    child.on('error', error => done({ error }));
+    child.on('exit', (code, signal) => {
+      exited = { code, signal };
+      grace = setTimeout(() => { child.stdout.destroy(); done(); }, EXIT_GRACE_MS);
+    });
+    child.on('close', (code, signal) => { exited ??= { code, signal }; done(); });
+  });
+}
+
+function startTimers(r, child) {
+  const timeoutSec = r.task.timeout_sec ?? r.cfg.timeout_sec;
+  const stallSec = r.cfg.stall_timeout_sec ?? 0;
+  const limit = setTimeout(() => stopCli(r, child, 'timeout'), timeoutSec * 1000);
+  let stall = null;
+  const arm = () => {
+    if (stallSec <= 0) return;
+    clearTimeout(stall);
+    stall = setTimeout(() => stopCli(r, child, 'stalled'), stallSec * 1000);
+  };
+  arm();
+  return { touch: arm, stop: () => { clearTimeout(limit); clearTimeout(stall); } };
+}
+
+/** Stops the CLI tree once; the reason decides the round status (FORCED). */
+function stopCli(r, child, reason, message = null) {
+  if (r.stop) return;
+  r.stop = { reason, message };
+  const killed = child.exitCode === null && child.signalCode === null && killTree(child.pid);
+  r.log('warn', 'cli.stop', { reason, pid: child.pid, killed });
+}
+
+function onLine(r, child, rawLine) {
+  const line = rawLine.replace(/\r$/, '');
+  if (!line.trim()) return;
+  const now = Date.now();
+  let u;
+  try { u = r.adapter.parseLine(line, r.live.state); } catch (e) {
+    r.log('warn', 'parse_line.failed', { message: e.message });
+    return;
+  }
+  const fields = {};
+  if (now - r.live.savedEventAt >= EVENT_SAVE_MS) { fields.last_event_at = new Date(now).toISOString(); r.live.savedEventAt = now; }
+  if (u?.session_id && !r.live.session_id) fields.session_id = r.live.session_id = u.session_id;
+  if (u?.actual_model) {
+    if (u.actual_model !== r.live.actual_model) fields.actual_model = r.live.actual_model = u.actual_model;
+    if (norm(u.actual_model) !== norm(r.task.model)) stopCli(r, child, 'model_mismatch', `requested ${r.task.model}, the CLI runs ${u.actual_model}`);
+  }
+  if (u?.usage) r.live.usage = u.usage;
+  if (u?.final_text != null) r.live.final_text = u.final_text;
+  if (u?.warnings?.length) r.warnings.push(...u.warnings);
+  if (Object.keys(fields).length) r.store.updateRound(r.task.task_id, r.round.round, fields);
+}
+
+async function moduleOutcome(r) {
+  if (r.exit.error) return spawnFailure(r.exit.error);
+  let out;
+  try {
+    out = await r.adapter.finish({ exit_code: r.exit.code, signal: r.exit.signal, state: r.live.state,
+      stderr_path: path.join(r.dir, 'stderr.log'), round_dir: r.dir, worktree: r.task.worktree });
+  } catch (e) {
+    r.log('error', 'module.finish_failed', { message: e.message });
+    out = { status: 'failed', reason: 'internal', message: `module finish: ${e.message}` };
+  }
+  const forced = r.stop && FORCED[r.stop.reason];
+  return forced ? { ...out, ...forced, message: r.stop.message ?? out.message ?? null } : out;
+}
+
+// ---- setup and verify: shell commands of the caller ----
+
+/** Runs a shell command in the worktree with verify_timeout_sec; output to <round>/<logName>. */
+function runShell(r, command, logName) {
+  const log_path = path.join(r.dir, logName);
+  const limitSec = r.cfg?.verify_timeout_sec ?? VERIFY_TIMEOUT_DEFAULT;
+  const fd = fs.openSync(log_path, 'w');
+  const t0 = Date.now();
+  return new Promise(resolve => {
+    let timedOut = false;
+    let ended = false;
+    const child = spawn(command, { shell: true, cwd: r.task.worktree, env: r.shellEnv ?? r.ctx.env, windowsHide: true,
+      detached: POSIX, stdio: ['ignore', fd, fd] });
+    const timer = setTimeout(() => { timedOut = true; killTree(child.pid); }, limitSec * 1000);
+    const end = (code, error) => {
+      if (ended) return;
+      ended = true;
+      clearTimeout(timer);
+      if (timedOut || error) fs.writeSync(fd, `\nagent-task: ${error ? error.message : `stopped after ${limitSec} s`}\n`);
+      fs.closeSync(fd);
+      const res = { command, exit_code: timedOut || error ? null : code, passed: !timedOut && !error && code === 0, duration_ms: Date.now() - t0, log_path };
+      r.log(res.passed ? 'info' : 'warn', 'shell', { log: logName, exit_code: res.exit_code, timed_out: timedOut, duration_ms: res.duration_ms });
+      resolve(res);
+    };
+    child.on('error', e => end(null, e));
+    child.on('close', code => end(code));
+  });
+}
+
+// ---- after the round: snapshot, verify, report, result.json, status and event ----
+
+/** Final outcome merged with what was seen on the way (module, stdout, runner). */
+function finalOutcome(r) {
+  const o = r.outcome ?? { status: 'failed', reason: 'internal', message: 'the round ended without an outcome' };
+  return { status: o.status, reason: o.reason ?? null, message: o.message ?? null,
+    session_id: o.session_id ?? r.live.session_id, report_text: o.report_text ?? r.live.final_text ?? null,
+    usage: o.usage ?? r.live.usage ?? null, context: o.context ?? null };
+}
+
+/**
+ * Snapshot into refs/agent-task/<task_id>/r<N> and the round diffs (git.mjs, section 7). A failure is the
+ * warning snapshot_failed, never the end of the round; a snapshot whose diffs failed keeps its sha.
+ */
+function takeSnapshot(r) {
+  const { task, round } = r;
+  const prev = round.round > 1 ? r.store.getRound(task.task_id, round.round - 1)?.snapshot_sha : null;
+  // git.mjs logs one object per git command; runner.log takes (level, event, fields).
+  const log = ({ level, event, ...fields }) => r.log(level, event, fields);
+  const failed = (step, e, sha = null) => {
+    r.log('error', 'snapshot.failed', { step, message: e.message });
+    r.warnings.push({ code: 'snapshot_failed', message: `${step}: ${e.message}` });
+    return { sha, diff: null };
+  };
+  let snap;
+  try {
+    snap = git.snapshot({ worktree: task.worktree, task_id: task.task_id, name: `r${round.round}`, base_sha: task.base_sha,
+      branch: task.branch, identity: r.cfg?.git_identity, log });
+  } catch (e) { return failed('snapshot', e); }
+  r.warnings.push(...snap.warnings);
+  r.log('info', 'snapshot', { sha: snap.sha, ref: snap.ref });
+  try {
+    const diff = git.writeDiffs({ cwd: task.worktree, base_sha: task.base_sha, from_sha: prev ?? task.base_sha, to_sha: snap.sha, dir: r.dir, log });
+    return { sha: snap.sha, diff };
+  } catch (e) { return failed('diff', e, snap.sha); }
+}
+
+/** The round as cancel, abort or reconciliation closed it, with the event_id they recorded; null while it is ours. */
+function closedRound(r) {
+  const row = r.store.getRound(r.task.task_id, r.round.round);
+  if (!TERMINAL_STATUSES.has(row.status)) return null;
+  const event = r.store.listEvents(r.task.task_id).find(e => e.round === row.round);
+  return { ...row, event_id: event?.event_id ?? null };
+}
+
+function saveReport(r, o) {
+  const md_path = path.join(r.dir, 'report.md');
+  const json_path = path.join(r.dir, 'report.json');
+  fs.writeFileSync(md_path, o.report_text ?? '');
+  let parsed;
+  try { parsed = parseReport(o.report_text, loadReportSchema(path.join(r.ctx.pluginRoot, 'templates'))); }
+  catch (e) { parsed = { json: null, error: e.message }; }
+  if (parsed.json) writeAtomic(json_path, JSON.stringify(parsed.json, null, 2) + '\n');
+  // A failed round without a final message has no report to complain about.
+  else if (o.report_text || o.status === 'completed') r.warnings.push({ code: 'report_format', message: parsed.error });
+  if (parsed.json && r.round.kind !== 'first' && parsed.json.remarks_addressed.length === 0) {
+    r.warnings.push({ code: 'report_format', message: 'remarks_addressed is empty in a revise round' });
+  }
+  return { text: o.report_text, json: parsed.json, md_path, json_path: parsed.json ? json_path : null };
+}
+
+function addWarnings(r, o) {
+  const has = code => r.warnings.some(w => w.code === code);
+  if (r.exit && !r.exit.error && !r.live.actual_model && !has('model_unverified')) {
+    r.warnings.push({ code: 'model_unverified', message: `the CLI did not report its model; requested ${r.task.model}` });
+  }
+  const c = o.context;
+  if (c?.window > 0 && c.used / c.window > CONTEXT_HIGH) {
+    r.warnings.push({ code: 'context_high', message: `context ${Math.round((100 * c.used) / c.window)}% used; consider revise --new-session` });
+  }
+}
+
+/**
+ * Snapshot and diff at any outcome, then verify, report files, result.json (atomic) and, in one
+ * transaction, the final status with its event (section 5, steps 9-10). Returns the final status.
+ */
+async function conclude(r, { verify }) {
+  const o = finalOutcome(r);
+  // cancel, abort or reconciliation may finish the round meanwhile: their status, event and snapshot
+  // stand. Closed before the snapshot: no snapshot of ours, it would move the ref r<N> off theirs.
+  const early = closedRound(r);
+  const snap = early ? { sha: null, diff: null } : takeSnapshot(r);
+  if (verify && !early) for (const command of r.task.verify ?? []) r.checks.verify.push(await runShell(r, command, `verify-${r.checks.verify.length + 1}.log`));
+  let report;
+  try { report = saveReport(r, o); } catch (e) {
+    r.log('error', 'report.failed', { message: e.message });
+    report = { text: o.report_text, json: null, md_path: null, json_path: null };
+  }
+  addWarnings(r, o);
+  const closed = early ?? closedRound(r);
+  o.event_id = closed ? closed.event_id : randomUUID();
+  if (closed) {
+    Object.assign(o, { status: closed.status, reason: closed.reason });
+    snap.sha = closed.snapshot_sha ?? snap.sha;
+  }
+  const res = buildResult(r, o, snap, report);
+  writeAtomic(res.paths.result, JSON.stringify(res, null, 2) + '\n');
+  return finishFromResult(r.ctx, r.store, r.task, res, r.log);
+}
+
+function buildResult(r, o, snap, report) {
+  const { task, round, dir } = r;
+  const started = r.store.getRound(task.task_id, round.round).started_at;
+  const finished_at = new Date().toISOString();
+  return {
+    schema: 1, event_id: o.event_id, task_id: task.task_id, round: round.round, kind: round.kind,
+    status: o.status, reason: o.reason, message: o.message, session_id: o.session_id,
+    exit_code: r.exit?.code ?? null, signal: r.exit?.signal ?? null, actual_model: r.live.actual_model,
+    started_at: started, finished_at, duration_sec: started ? Math.round((Date.parse(finished_at) - Date.parse(started)) / 1000) : null,
+    snapshot_sha: snap.sha, report, diff: snap.diff, checks: r.checks, usage: o.usage, context: o.context,
+    warnings: r.warnings, env_removed: r.env_removed,
+    paths: { round_dir: dir, prompt: path.join(dir, 'prompt.md'), events: path.join(dir, 'events.jsonl'),
+      stderr: path.join(dir, 'stderr.log'), runner_log: path.join(dir, 'runner.log'), result: path.join(dir, 'result.json') },
+  };
+}
+
+/** Status and event in one transaction, then the event copy in <state_root>/events/ (section 10). */
+function finishFromResult(ctx, store, task, res, log) {
+  const fields = { status: res.status, reason: res.reason ?? null, session_id: res.session_id ?? null,
+    exit_code: res.exit_code ?? null, snapshot_sha: res.snapshot_sha ?? null, actual_model: res.actual_model ?? null };
+  const fin = store.finishRound(task.task_id, res.round, fields, { event_id: res.event_id ?? randomUUID() });
+  if (fin.changed) writeAtomic(path.join(ctx.stateRoot(), 'events', `${fin.event_id}.json`), JSON.stringify(eventOf(task, res, fin.event_id), null, 2) + '\n');
+  log(fin.changed ? 'info' : 'warn', 'round.finished', { status: fin.round.status, reason: fin.round.reason, changed: fin.changed, event_id: fin.event_id });
+  return fin.round.status;
+}
+
+function eventOf(task, res, event_id) {
+  const verify = res.checks?.verify ?? [];
+  return {
+    schema: 1, event_id, type: 'round.finished', task_id: task.task_id, agent: task.agent, round: res.round,
+    status: res.status, reason: res.reason ?? null, model: task.model, session_id: res.session_id ?? null,
+    snapshot_sha: res.snapshot_sha ?? null, result_path: res.paths?.result ?? null, worktree: task.worktree,
+    summary: (res.report?.text ?? '').slice(0, SUMMARY_CHARS), changed_files: res.diff?.files?.length ?? null,
+    verify: { passed: verify.filter(v => v.passed).length, failed: verify.filter(v => !v.passed).length },
+    duration_sec: res.duration_sec ?? null, attempts: 0,
+  };
+}
+
+// ---- reconciliation (section 12) ----
+
+/**
+ * For every queued or running round: a result.json without a final status is finished from the file;
+ * a lost round (dead worker, heartbeat older than 120 s, or no heartbeat and created over 120 s ago)
+ * gets its CLI tree stopped, a snapshot, failed/lost_process with the session from events.jsonl, an event.
+ * Problems with one round are logged and do not stop the others or the command.
+ */
+export async function reconcile(ctx, store = ctx.store()) {
+  for (const row of store.activeRounds()) {
+    try { await reconcileRound(ctx, store, row); } catch (e) {
+      ctx.stderr?.(`agent-task: reconcile ${row.task_id} r${row.round}: ${e.message}\n`);
+      roundLog(roundDir(ctx.stateRoot(), row.task_id, row.round), row.task_id, row.round)('error', 'reconcile.failed', { message: e.message });
+    }
+  }
+}
+
+async function reconcileRound(ctx, store, row) {
+  const dir = roundDir(ctx.stateRoot(), row.task_id, row.round);
+  const log = roundLog(dir, row.task_id, row.round);
+  const task = store.getTask(row.task_id);
+  const resultFile = path.join(dir, 'result.json');
+  if (fs.existsSync(resultFile)) {
+    log('warn', 'reconcile.from_result', {});
+    finishFromResult(ctx, store, task, { ...JSON.parse(fs.readFileSync(resultFile, 'utf8')), round: row.round }, log);
+    return;
+  }
+  const why = lostReason(row, Date.now(), timings(ctx.env).lostAfter);
+  if (!why) return;
+  fs.mkdirSync(dir, { recursive: true });
+  log('warn', 'reconcile.lost', { why, worker_pid: row.worker_pid, cli_pid: row.cli_pid });
+  if (row.cli_pid) log('info', 'reconcile.cli_stop', { pid: row.cli_pid, killed: killTree(row.cli_pid, row.cli_started_at) });
+  const r = newRun(ctx, task, row, dir, log);
+  try { r.cfg = ctx.config(); } catch (e) { log('warn', 'reconcile.config_failed', { message: e.message }); }
+  r.live.session_id = row.session_id ?? await sessionFromEvents(task.agent, dir, log);
+  r.outcome = { status: 'failed', reason: 'lost_process', message: `worker lost: ${why}` };
+  await conclude(r, { verify: false });
+}
+
+function lostReason(row, now, lostAfter) {
+  const sec = `${Math.round(lostAfter / 1000)} s`;
+  if (row.worker_pid && !isAlive(row.worker_pid)) return 'worker process is gone';
+  if (row.heartbeat_at) return now - Date.parse(row.heartbeat_at) > lostAfter ? `heartbeat is older than ${sec}` : null;
+  return now - Date.parse(row.created_at) > lostAfter ? `worker did not start within ${sec}` : null;
+}
+
+async function sessionFromEvents(agent, dir, log) {
+  const file = path.join(dir, 'events.jsonl');
+  if (!fs.existsSync(file)) return null;
+  const adapter = await loadAdapter(agent);
+  const state = {};
+  for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+    if (!line.trim()) continue;
+    try { const u = adapter.parseLine(line.replace(/\r$/, ''), state); if (u?.session_id) return u.session_id; }
+    catch (e) { log('warn', 'reconcile.parse_failed', { message: e.message }); }
+  }
+  return null;
+}

@@ -7,6 +7,7 @@ import { loadModels } from './agents.mjs';
 import { loadConfig, resolveStateRoot } from './config.mjs';
 import { CommandResult, RunnerError } from './errors.mjs';
 import { openStore } from './store.mjs';
+import { reconcile } from './worker.mjs';
 
 export const TASK_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
@@ -160,12 +161,26 @@ export function createContext(io, command) {
   return ctx;
 }
 
+// Commands that do not read round states. worker runs its own round and leaves the others alone.
+const NO_RECONCILE = new Set(['worker', 'models list', 'models probe', 'models refresh', 'doctor']);
+
+// Section 12: before each command, rounds whose worker is gone are finished. Only when the store
+// exists: submit must not create the state root before its checks, and there is nothing to reconcile.
+async function reconcileFirst(ctx) {
+  let db;
+  try { db = path.join(ctx.stateRoot(), 'agent-task.db'); } catch { return; } // the command reports a bad state root itself
+  if (fs.existsSync(db)) await reconcile(ctx);
+}
+
 async function dispatch(argv, io) {
   const { command, opts } = parseArgs(argv, io);
   const [file, fn] = command.startsWith('models ') ? ['models', command.slice(7)] : [command, 'run'];
   const mod = await import(new URL(`./commands/${file}.mjs`, import.meta.url));
   const ctx = createContext(io, command);
-  try { return await mod[fn](opts, ctx); } finally { ctx.close(); }
+  try {
+    if (!NO_RECONCILE.has(command)) await reconcileFirst(ctx);
+    return await mod[fn](opts, ctx);
+  } finally { ctx.close(); }
 }
 
 /**
