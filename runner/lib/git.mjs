@@ -62,7 +62,7 @@ function canon(p) {
   try { real = fs.realpathSync.native(real); } catch { /* a missing path compares as given */ }
   return process.platform === 'win32' ? real.toLowerCase() : real;
 }
-const samePath = (a, b) => canon(a) === canon(b);
+export const samePath = (a, b) => canon(a) === canon(b);
 
 // A lock function from repoLock(); without one the action runs unlocked (tests, a single process).
 const locked = (lock, fn) => (lock ? lock(fn) : fn());

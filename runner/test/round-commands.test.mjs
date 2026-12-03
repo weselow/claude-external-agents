@@ -630,6 +630,79 @@ test('prepare_lost (R5): reconciliation does not wait for a held repository lock
   assert.equal(free.json.task.state, 'failed');
 });
 
+// A submit stopped by the test hook after it made its branch and worktree and before it records them and opens
+// round 1 (AGENT_TASK_TEST_HOLD_AT=submit.prepared, section 13). release() lets it go on.
+async function heldSubmit(s) {
+  const hold = path.join(s.dir, 'hold-submit');
+  const { done: ended } = s.start(['submit', '--agent', 'fake', '--base', 'master', '--statement', s.files.statement,
+    '--request-id', 'req-1', '--task-id', ID], { AGENT_TASK_TEST_HOLD_AT: 'submit.prepared', AGENT_TASK_TEST_HOLD_FILE: hold });
+  assert.ok(await until(() => fs.existsSync(hold + '.reached')), 'submit stopped at the hold');
+  return { ended, release: () => fs.writeFileSync(hold, '') };
+}
+async function replacedSubmitEnds(held) {
+  held.release();
+  const r = await held.ended;
+  assert.equal(r.code, 3, r.stdout);
+  assert.equal(JSON.parse(r.stdout).error.code, 'task_closed');
+}
+const newRecord = (s, fields = {}) => withStore(s.state, st => {
+  st.createTask({ task_id: ID, request_id: 'req-new', agent: 'fake', repo: s.repo, base_ref: 'master', model: MODEL_A, effort: null,
+    title: 'T', timeout_sec: 60, max_rounds: 5, setup: null, verify: [], options: {} });
+  if (Object.keys(fields).length) st.updateTask(ID, fields);
+});
+const logEvents = (s, event) => fs.readFileSync(path.join(s.state, 'tasks', ID, 'runner.log'), 'utf8').trim().split('\n')
+  .map(l => JSON.parse(l)).filter(e => e.event === event);
+
+test('submit (R6): a slow submit failed by reconciliation and replaced by a new submit with round 1 leaves the new task, its round, branch and worktree', async t => {
+  const s = setup(t);
+  const held = await heldSubmit(s);
+  await reconcileLate(s);
+  s.scenario(done('s2', 'b.txt'));
+  const s2 = s.cli(['submit', '--agent', 'fake', '--base', 'master', '--statement', s.files.statement,
+    '--request-id', 'req-2', '--task-id', ID, '--wait'], PREPARE_LIMIT);
+  assert.equal(s2.code, 0, s2.stderr);
+  await replacedSubmitEnds(held);
+  const task = s.task();
+  assert.equal(task.request_id, 'req-2');
+  assert.equal(task.state, 'open');
+  assert.equal(task.reason, null);
+  assert.equal(s.row(1).request_id, 'req-2');
+  assert.equal(s.row(1).status, 'completed');
+  assert.ok(hasBranch(s, 'fake/' + ID), 'the branch of the new submit stays');
+  assert.ok(fs.existsSync(ownWorktree(s)), 'the worktree of the new submit stays');
+  assert.ok(logEvents(s, 'submit.rollback_skipped').length > 0, 'the skipped rollback is a warning in runner.log');
+});
+
+test('submit (R6): a slow submit whose task was replaced before the new submit opened round 1 opens no round on it', async t => {
+  const s = setup(t);
+  const held = await heldSubmit(s);
+  await reconcileLate(s);
+  newRecord(s);
+  await replacedSubmitEnds(held);
+  const task = s.task();
+  assert.equal(task.request_id, 'req-new');
+  assert.equal(task.state, 'open');
+  assert.equal(task.branch, null, 'the slow submit did not write its names into the new record');
+  assert.equal(s.row(1), null, 'no round 1 on the new record');
+});
+
+test('submit (R6): a replaced slow submit removes its own branch and worktree when the new record names other ones', async t => {
+  const s = setup(t);
+  const held = await heldSubmit(s);
+  const other = path.join(s.dir, 'wt', 'other');
+  withStore(s.state, st => st.failTask(ID, 'prepare'));
+  newRecord(s, { branch: 'other', worktree: other });
+  assert.ok(fs.existsSync(ownWorktree(s)));
+  await replacedSubmitEnds(held);
+  assert.equal(fs.existsSync(ownWorktree(s)), false);
+  assert.equal(hasBranch(s, 'fake/' + ID), false);
+  const task = s.task();
+  assert.equal(task.request_id, 'req-new');
+  assert.equal(task.state, 'open');
+  assert.equal(task.branch, 'other');
+  assert.equal(s.row(1), null);
+});
+
 test('prepare_lost (R1): nextAction of an open task without rounds past the limit is abort, with the prepare_lost warning', async () => {
   const { nextAction, prepareLostWarnings } = await import('../lib/commands/status.mjs');
   const old = { state: 'open', created_at: new Date(Date.now() - 200_000).toISOString() };

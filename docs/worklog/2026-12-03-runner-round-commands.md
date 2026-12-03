@@ -50,3 +50,5 @@ PowerShell и стоит около секунды на процесс — жд�
 сначала смотреть `reconcile.prepare_lost_stale` и `reconcile.prepare_lost_skipped`
 в `runner.log` задачи. Добавлен тест на `if (worktree) return null` в
 `git.leftoverPrepare`.
+
+Круг 5 (R6): медленный submit, чью задачу сверка перевела в failed, а новый submit того же task_id заменил, больше не трогает новую запись. Своя запись узнаётся по request_id (он уникален на запись; created_at не нужен): updateTask и openRound с owner проверяют это в той же транзакции и дают task_closed; откат — store.failOwnPrepare (задача и раунд 1 в одной транзакции, раунд только свой); ветку и worktree откат удаляет под блокировкой репозитория, а при чужой записи — только то, чего она не называет, остальное — предупреждение submit.rollback_skipped. Журнал заново создаёт каталог задачи, если его унёс новый submit (раньше медленный submit падал internal/ENOENT). Тестовая точка AGENT_TASK_TEST_HOLD_AT=submit.prepared. При поломке смотреть первым: store.#requireOwnOpen и rollbackWorktree в submit.mjs. Не тронуто: revise — его запись не может быть заменена (раунды есть, задача не бывает failed).

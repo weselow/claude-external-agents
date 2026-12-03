@@ -160,6 +160,42 @@ test('store (R3): failLostPrepare fails only a task still open, without rounds a
   assert.equal(store.failLostPrepare('A-1', c.created_at), null, 'already closed');
 });
 
+test('store (R6): updateTask and openRound with owner act only on the record of that submit, still open', t => {
+  const { store, now } = setup(t);
+  store.createTask({ ...TASK, task_id: 'A-1' });
+  assert.equal(store.updateTask('A-1', { branch: 'b1' }, { owner: 'req-1' }).branch, 'b1');
+  store.failTask('A-1', 'prepare');
+  assert.throws(() => store.updateTask('A-1', { branch: 'b2' }, { owner: 'req-1' }), e => e.code === 'task_closed', 'failed by reconciliation');
+  assert.throws(() => store.openRound('A-1', { request_id: 'req-1', kind: 'first', after_round: 0, owner: 'req-1' }), e => e.code === 'task_closed');
+  now.advance(5);
+  store.createTask({ ...TASK, task_id: 'A-1', request_id: 'req-2', options: {} });
+  assert.throws(() => store.updateTask('A-1', { branch: 'b2' }, { owner: 'req-1' }), e => e.code === 'task_closed', 'replaced by a new submit');
+  assert.throws(() => store.openRound('A-1', { request_id: 'req-1', kind: 'first', after_round: 0, owner: 'req-1' }), e => e.code === 'task_closed');
+  assert.equal(store.getTask('A-1').branch, null);
+  assert.equal(store.lastRound('A-1'), null);
+  assert.equal(store.openRound('A-1', { request_id: 'req-2', kind: 'first', after_round: 0, owner: 'req-2' }).round.round, 1);
+});
+
+test('store (R6): failOwnPrepare fails the task and its round 1 only on the record of that submit', t => {
+  const { store, now } = setup(t);
+  store.createTask({ ...TASK, task_id: 'A-1' });
+  store.openRound('A-1', { request_id: 'req-1', kind: 'first', after_round: 0 });
+  const own = store.failOwnPrepare('A-1', 'req-1');
+  assert.equal(own.state, 'failed');
+  assert.equal(own.reason, 'prepare');
+  assert.equal(store.getRound('A-1', 1).status, 'failed');
+  assert.equal(store.getRound('A-1', 1).reason, 'prepare');
+  assert.equal(store.listEvents('A-1').length, 1, 'the round end is an event');
+  assert.equal(store.failOwnPrepare('A-1', 'req-1').state, 'failed', 'already failed by reconciliation: still ours, no error');
+  now.advance(5);
+  store.createTask({ ...TASK, task_id: 'A-1', request_id: 'req-2', options: {} });
+  store.openRound('A-1', { request_id: 'req-2', kind: 'first', after_round: 0 });
+  assert.equal(store.failOwnPrepare('A-1', 'req-1'), null, 'replaced by a new submit');
+  assert.equal(store.getTask('A-1').state, 'open');
+  assert.equal(store.getRound('A-1', 1).status, 'queued');
+  assert.equal(store.failOwnPrepare('none', 'req-1'), null);
+});
+
 test('store: openRound preconditions — not_found, task_closed, busy, stale_round, max_rounds, a session for revise', t => {
   const { store } = setup(t);
   assert.throws(() => store.openRound('none', { request_id: 'x', kind: 'first', after_round: 0 }), e => e.code === 'not_found');

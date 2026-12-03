@@ -7,10 +7,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { assertSupported, loadAdapter, resolveModel } from '../agents.mjs';
 import { RunnerError } from '../errors.mjs';
-import { prepareWorktree, repoLock, repoRoot, resolveBase, rollbackPrepare } from '../git.mjs';
+import { prepareWorktree, repoLock, repoRoot, resolveBase, rollbackPrepare, samePath } from '../git.mjs';
 import { journal, taskDir } from '../journal.mjs';
 import { normalizeText } from '../prompt.mjs';
-import { spawnWorker } from '../worker.mjs';
+import { spawnWorker, testHold } from '../worker.mjs';
 import { waitedResult } from './result.mjs';
 
 const TITLE_CHARS = 80;
@@ -67,18 +67,35 @@ function newTask(opts, ctx, { repo, model, effort, statement }) {
     options: taskOptions(opts) });
 }
 
-// Undoes what prepare created and leaves the task failed/prepare. Never throws: the error that caused the
-// rollback is what the caller must see; problems of the rollback itself go to the journal and stderr.
+// A slow submit may find its task failed by reconciliation and the task_id taken by a new submit (section 12):
+// the rollback then must not touch the new record nor what it made. Warns about what it leaves.
+function skipped(ctx, task, log, what, detail) {
+  log({ level: 'warn', event: 'submit.rollback_skipped', what, ...detail });
+  ctx.stderr?.(`agent-task: submit rollback (${what}) of ${task.task_id}: the task now belongs to another submit, left as it is\n`);
+}
+
+// Runs under the repository lock, so no new submit makes its worktree meanwhile. While the record is this
+// submit's, all it made goes. Once it is another submit's, a name that record has not recorded yet or shares
+// with this submit may be its own: left, with a warning; only names the new record does not use go.
+function rollbackWorktree(ctx, task, prep, log) {
+  const now = ctx.store().getTask(task.task_id);
+  const theirs = Boolean(now) && now.request_id !== task.request_id;
+  const keepBranch = theirs && (!now.branch || now.branch === prep.branch);
+  const keepWorktree = theirs && (!now.worktree || samePath(now.worktree, prep.worktree));
+  const created = { branch: prep.created.branch && !keepBranch, worktree: prep.created.worktree && !keepWorktree };
+  if (keepBranch || keepWorktree) skipped(ctx, task, log, 'worktree', { owner: now.request_id, branch: keepBranch ? prep.branch : null, worktree: keepWorktree ? prep.worktree : null });
+  const { errors } = rollbackPrepare({ repo: task.repo, branch: prep.branch, worktree: prep.worktree, created, log });
+  if (errors.length) throw new Error(errors.join('; '));
+}
+
+// Undoes what prepare created and leaves the task and its round 1 failed/prepare — only on the record this
+// submit created (request_id). Never throws: the error that caused the rollback is what the caller must see;
+// problems of the rollback itself go to the journal and stderr.
 function rollback(ctx, task, prep, lock, log) {
   const store = ctx.store();
   const steps = [
-    ['worktree', () => {
-      if (!prep) return;
-      const { errors } = rollbackPrepare({ repo: task.repo, branch: prep.branch, worktree: prep.worktree, created: prep.created, lock, log });
-      if (errors.length) throw new Error(errors.join('; '));
-    }],
-    ['round', () => { if (store.getRound(task.task_id, 1)) store.finishRound(task.task_id, 1, { status: 'failed', reason: 'prepare' }); }],
-    ['task', () => store.failTask(task.task_id, 'prepare')],
+    ['worktree', () => { if (prep) lock(() => rollbackWorktree(ctx, task, prep, log)); }],
+    ['task', () => { if (!store.failOwnPrepare(task.task_id, task.request_id)) skipped(ctx, task, log, 'task', {}); }],
   ];
   for (const [what, step] of steps) {
     try { step(); } catch (e) {
@@ -92,7 +109,7 @@ function rollback(ctx, task, prep, lock, log) {
 function prepare(ctx, task, opts, statement) {
   const store = ctx.store();
   const dir = taskDir(ctx.stateRoot(), task.task_id);
-  const log = journal(path.join(dir, 'runner.log'), { task_id: task.task_id, round: 1, command: 'submit' });
+  const log = journal(path.join(dir, 'runner.log'), { task_id: task.task_id, round: 1, command: 'submit', request_id: task.request_id });
   const lock = repoLock(store, task.repo);
   const t0 = Date.now();
   let prep = null;
@@ -103,9 +120,13 @@ function prepare(ctx, task, opts, statement) {
       worktree: opts.worktree, worktrees_root: ctx.config().worktrees_root, lock, log });
     // Tests kill submit here to leave an interrupted one: worktree made, nothing recorded (section 13).
     if (ctx.env.AGENT_TASK_TEST_KILL_AT === 'prepare.worktree') process.kill(process.pid, 'SIGKILL');
+    // Tests stop a slow submit here, lock released, to fail or replace its task meanwhile (section 13).
+    testHold(ctx.env, 'submit.prepared');
+    // Only on this submit's own record (owner): a reconciliation may have failed it and a new submit replaced it.
+    const owner = task.request_id;
     store.updateTask(task.task_id, { base_sha, branch: prep.branch, worktree: prep.worktree,
-      options: { ...task.options, worktree_owner: prep.worktree_owner } });
-    store.openRound(task.task_id, { request_id: opts.request_id, kind: 'first', after_round: 0 });
+      options: { ...task.options, worktree_owner: prep.worktree_owner } }, { owner });
+    store.openRound(task.task_id, { request_id: opts.request_id, kind: 'first', after_round: 0, owner });
     const worker_pid = spawnWorker(ctx, task.task_id, 1);
     log({ event: 'submitted', worker_pid, branch: prep.branch, worktree: prep.worktree, worktree_owner: prep.worktree_owner, duration_ms: Date.now() - t0 });
     return store.getTask(task.task_id);

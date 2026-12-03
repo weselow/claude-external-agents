@@ -549,7 +549,7 @@ function eventOf(task, res, event_id) {
 
 // Tests stop a command at a named point to change the state under it (AGENT_TASK_TEST_HOLD_AT, section 13):
 // it writes <AGENT_TASK_TEST_HOLD_FILE>.reached and waits, up to 30 s, until the test creates the file itself.
-function testHold(env, at) {
+export function testHold(env, at) {
   const file = env.AGENT_TASK_TEST_HOLD_FILE;
   if (env.AGENT_TASK_TEST_HOLD_AT !== at || !file) return;
   fs.writeFileSync(file + '.reached', '');
