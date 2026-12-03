@@ -18,7 +18,7 @@ export const isTaskId = id => TASK_ID_RE.test(id) && !id.includes('..') && !/\.l
 
 // Per command: flags (JSON key -> type), the positional field, required keys, allowed values, exclusive keys.
 // Types: string, bool, int (positive), path (resolved against cwd), list (repeatable string), task_id.
-const COMMANDS = {
+export const COMMANDS = {
   submit: {
     flags: { agent: 'string', base: 'string', statement: 'path', request_id: 'string', repo: 'path', task_id: 'task_id',
       branch: 'string', worktree: 'path', title: 'string', model: 'string', effort: 'string', timeout: 'int',
