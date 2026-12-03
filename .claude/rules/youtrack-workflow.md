@@ -12,15 +12,19 @@
 YouTrack принимает значения полей по английским именам, а возвращает их на языке
 сервера. Пиши левый столбец, в ответе жди правый:
 
-| Пишем (`update_issue`, `create_issue`) | Читаем (`get_issue`, `search_issues`) |
-|---|---|
-| State: `Open` | `Открыта` |
-| State: `In Progress` | `В обработке` |
-| State: `To Verify` | `Подлежит проверке` |
-| State: `Done` | `Готово` |
-| Type: `Task` | `Задание` |
-| Type: `Bug` | `Ошибка` |
-| Type: `Epic` | `Веха` |
+**В проекте CEA полей State и Type нет — статус хранит поле Stage.** Везде, где
+ниже и в `.claude/executor.md` написано State, пиши Stage по этой таблице:
+
+| Правило говорит | Пишем в CEA (`update_issue`, `create_issue`) | Читаем |
+|---|---|---|
+| State: `Open` | Stage: `Backlog` | `Очередь` |
+| State: `In Progress` | Stage: `Develop` | `Разработка` |
+| State: `To Verify` | Stage: `Review` | `Ревью` |
+| State: `Done` | Stage: `Done` | `Готово` |
+| Type: `Task` / `Bug` / `Epic` | поле не передавать | — |
+
+Значения Stage `Test` и `Staging` не используем. Эпик — обычная задача с
+подзадачами (`parentIssue`); ошибка — задача с заголовком `Fix: …`.
 
 Проект не знает значения, которое ты пишешь, или статусы в нём другие — один раз
 вызови `get_issue_fields_schema` с `CEA` и до конца сессии работай
