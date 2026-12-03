@@ -1,0 +1,234 @@
+// Checks 16, 17 and the accept/abort part of 18 (docs/spec.md, section 14). submit and the worker are other
+// tasks, so a test builds the state they would leave: a task in the store, a round, a snapshot in its ref.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { prepareWorktree, snapshot, snapshotRef } from '../lib/git.mjs';
+import { openStore } from '../lib/store.mjs';
+import { git, runCli, tmpDir } from './helpers.mjs';
+
+const ID = 'CEA-99';
+
+function makeRepo(repo) {
+  fs.mkdirSync(repo);
+  git(repo, 'init', '-q', '-b', 'master');
+  git(repo, 'config', 'user.name', 'test');
+  git(repo, 'config', 'user.email', 'test@localhost');
+  fs.writeFileSync(path.join(repo, 'README.md'), 'base\n');
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'init');
+  return git(repo, 'rev-parse', 'HEAD');
+}
+
+// owner: 'runner' (own branch and worktree) or 'caller' (a ready .worktrees/<ID> on branch <ID>).
+// round: 'completed' (snapshot in refs/agent-task/<ID>/r1), 'running' or 'queued'.
+function setupTask(t, { owner = 'runner', round = 'completed' } = {}) {
+  const dir = tmpDir(t, 'agent-task-cmd-');
+  const repo = path.join(dir, 'repo');
+  const base_sha = makeRepo(repo);
+  const state = path.join(dir, 'state');
+  let worktree;
+  if (owner === 'caller') {
+    worktree = path.join(repo, '.worktrees', ID);
+    git(repo, 'worktree', 'add', '-q', '-b', ID, worktree, 'master');
+  }
+  const prep = prepareWorktree({ repo, task_id: ID, agent: 'glm', base_sha, worktree });
+  const store = openStore(state);
+  try {
+    store.createTask({ task_id: ID, request_id: 'req-1', agent: 'glm', repo, base_ref: 'master', base_sha,
+      branch: prep.branch, worktree: prep.worktree, model: 'm', effort: null, title: 'T', timeout_sec: 60,
+      max_rounds: 5, setup: null, verify: [], options: { worktree_owner: prep.worktree_owner } });
+    store.openRound(ID, { request_id: 'r1', kind: 'first', after_round: 0 });
+    fs.writeFileSync(path.join(prep.worktree, 'work.txt'), 'done\n');
+    let snap = null;
+    if (round !== 'queued') store.startRound(ID, 1, { worker_pid: null });
+    if (round === 'completed') {
+      snap = snapshot({ worktree: prep.worktree, task_id: ID, name: 'r1', base_sha, branch: prep.branch });
+      store.finishRound(ID, 1, { status: 'completed', snapshot_sha: snap.sha });
+    }
+    return { dir, repo, state, base_sha, ...prep, snap };
+  } finally {
+    store.close();
+  }
+}
+
+const cli = (s, ...args) => runCli(args, { env: { AGENT_TASK_STATE_DIR: s.state } });
+
+function readStore(s, fn) {
+  const store = openStore(s.state);
+  try { return fn(store); } finally { store.close(); }
+}
+
+const branchSha = (s, b = s.branch) => git(s.repo, 'rev-parse', 'refs/heads/' + b);
+const hasBranch = (s, b = s.branch) => git(s.repo, 'branch', '--list', b) !== '';
+
+// A process whose cwd is inside the worktree, as a dev server left by the model would be.
+async function holder(cwd) {
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { cwd, stdio: 'ignore' });
+  await new Promise((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
+  return async () => { child.kill(); await new Promise(r => child.once('exit', r)); };
+}
+
+const WIN = { skip: process.platform !== 'win32' && 'Windows refuses to rename a held directory; other OSes do not' };
+
+test('check 16: accept puts the branch on the snapshot and removes the worktree; the snapshot ref stays', t => {
+  const s = setupTask(t);
+  const r = cli(s, 'accept', ID);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.json.ok, true);
+  assert.equal(r.json.state, 'accepted');
+  assert.equal(r.json.commit, s.snap.sha);
+  assert.equal(r.json.worktree_removed, true);
+  assert.equal(branchSha(s), s.snap.sha);
+  assert.equal(fs.existsSync(s.worktree), false);
+  assert.equal(git(s.repo, 'rev-parse', snapshotRef(ID, 'r1')), s.snap.sha);
+  assert.equal(readStore(s, st => st.getTask(ID).state), 'accepted');
+  const journal = fs.readFileSync(path.join(s.state, 'tasks', ID, 'runner.log'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.ok(journal.some(e => e.event === 'git' && e.task_id === ID && typeof e.duration_ms === 'number'));
+});
+
+test('check 16: accept --message makes a new commit with that message on the snapshot tree', t => {
+  const s = setupTask(t);
+  const r = cli(s, 'accept', ID, '--message', 'CEA-99: сделано');
+  assert.equal(r.code, 0, r.stderr);
+  const head = branchSha(s);
+  assert.notEqual(head, s.snap.sha);
+  assert.equal(r.json.commit, head);
+  assert.equal(git(s.repo, 'log', '-1', '--format=%s|%P', head), 'CEA-99: сделано|' + s.base_sha);
+  assert.equal(git(s.repo, 'rev-parse', head + '^{tree}'), git(s.repo, 'rev-parse', s.snap.sha + '^{tree}'));
+  assert.equal(git(s.repo, 'rev-parse', snapshotRef(ID, 'r1')), s.snap.sha, 'snapshot ref unchanged');
+});
+
+test('check 16: accept --keep-worktree leaves the worktree with a clean status', t => {
+  const s = setupTask(t);
+  const r = cli(s, 'accept', ID, '--keep-worktree');
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.json.worktree_removed, false);
+  assert.ok(fs.existsSync(path.join(s.worktree, 'work.txt')));
+  assert.equal(git(s.worktree, 'status', '--porcelain'), '');
+  assert.equal(git(s.worktree, 'rev-parse', 'HEAD'), s.snap.sha);
+});
+
+test('check 16: a closed task is task_closed, a running round busy, an unknown task not_found', t => {
+  const s = setupTask(t);
+  assert.equal(cli(s, 'accept', ID).code, 0);
+  const again = cli(s, 'accept', ID);
+  assert.equal(again.code, 3);
+  assert.equal(again.json.error.code, 'task_closed');
+  assert.equal(cli(s, 'abort', ID).json.error.code, 'task_closed');
+  const missing = cli(s, 'accept', 'NOPE-1');
+  assert.equal(missing.code, 4);
+  assert.equal(missing.json.error.code, 'not_found');
+
+  const running = setupTask(t, { round: 'running' });
+  const busy = cli(running, 'accept', ID);
+  assert.equal(busy.code, 3);
+  assert.equal(busy.json.error.code, 'busy');
+  assert.equal(cli(running, 'accept', ID, '--round', '1').json.error.code, 'not_finished');
+  assert.equal(cli(running, 'accept', ID, '--round', '7').json.error.code, 'not_found');
+  assert.equal(branchSha(running), running.base_sha);
+  assert.ok(fs.existsSync(running.worktree));
+});
+
+test('check 16: a held worktree is worktree_busy and nothing changes; once free, accept goes through', WIN, async t => {
+  const s = setupTask(t);
+  const release = await holder(s.worktree);
+  try {
+    const r = cli(s, 'accept', ID);
+    assert.equal(r.code, 3);
+    assert.equal(r.json.error.code, 'worktree_busy');
+    assert.equal(branchSha(s), s.base_sha, 'branch not moved');
+    assert.ok(fs.existsSync(path.join(s.worktree, 'work.txt')));
+    assert.equal(readStore(s, st => st.getTask(ID).state), 'open');
+  } finally {
+    await release();
+  }
+  assert.equal(cli(s, 'accept', ID).code, 0);
+  assert.equal(fs.existsSync(s.worktree), false);
+});
+
+test('check 16: HEAD moved to another branch: update-ref and head_moved', t => {
+  const s = setupTask(t);
+  git(s.worktree, 'checkout', '-q', '-b', 'side');
+  const r = cli(s, 'accept', ID, '--keep-worktree');
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(branchSha(s), s.snap.sha);
+  assert.deepEqual(r.json.warnings.map(w => w.code), ['head_moved']);
+});
+
+test('check 18: accept keeps the caller worktree and branch; the branch moves with the index', t => {
+  const s = setupTask(t, { owner: 'caller' });
+  assert.equal(s.worktree_owner, 'caller');
+  const r = cli(s, 'accept', ID);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.json.worktree_removed, false);
+  assert.ok(fs.existsSync(s.worktree));
+  assert.equal(branchSha(s, ID), s.snap.sha);
+  assert.equal(git(s.worktree, 'status', '--porcelain'), '');
+});
+
+test('check 17: abort cancels the round, keeps a snapshot in .../aborted, removes the worktree, keeps the branch', t => {
+  const s = setupTask(t, { round: 'running' });
+  fs.writeFileSync(path.join(s.worktree, 'late.txt'), 'half\n');
+  const r = cli(s, 'abort', ID);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.json.state, 'aborted');
+  assert.equal(r.json.round_cancelled, true);
+  const aborted = git(s.repo, 'rev-parse', snapshotRef(ID, 'aborted'));
+  assert.equal(r.json.snapshot_sha, aborted);
+  assert.deepEqual(git(s.repo, 'ls-tree', '--name-only', aborted).split('\n'), ['README.md', 'late.txt', 'work.txt']);
+  assert.equal(fs.existsSync(s.worktree), false);
+  assert.equal(branchSha(s), s.base_sha, 'branch stays where it was');
+  const { task, round, events } = readStore(s, st => ({ task: st.getTask(ID), round: st.getRound(ID, 1), events: st.listEvents(ID) }));
+  assert.equal(task.state, 'aborted');
+  assert.equal(round.status, 'cancelled');
+  assert.equal(round.snapshot_sha, aborted);
+  assert.equal(events.length, 1);
+  const files = JSON.parse(fs.readFileSync(path.join(s.state, 'tasks', ID, 'r1', 'changed-files.json'), 'utf8'));
+  assert.deepEqual(files.map(f => f.path), ['late.txt', 'work.txt']);
+});
+
+test('check 17: abort after a finished round keeps the round snapshots; --delete-branch deletes the branch', t => {
+  const s = setupTask(t);
+  const r = cli(s, 'abort', ID, '--delete-branch');
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.json.round_cancelled, false);
+  assert.equal(r.json.branch_deleted, true);
+  assert.equal(hasBranch(s), false);
+  assert.equal(git(s.repo, 'rev-parse', snapshotRef(ID, 'r1')), s.snap.sha);
+  assert.equal(readStore(s, st => st.getRound(ID, 1).status), 'completed');
+  assert.equal(cli(s, 'abort', ID).json.error.code, 'task_closed');
+});
+
+test('check 17: a held worktree is worktree_busy, the task stays open; a second abort finishes it', WIN, async t => {
+  const s = setupTask(t, { round: 'queued' });
+  const release = await holder(s.worktree);
+  try {
+    const r = cli(s, 'abort', ID, '--delete-branch');
+    assert.equal(r.code, 3);
+    assert.equal(r.json.error.code, 'worktree_busy');
+    assert.ok(fs.existsSync(path.join(s.worktree, 'work.txt')));
+    assert.ok(hasBranch(s));
+    assert.equal(readStore(s, st => st.getTask(ID).state), 'open');
+  } finally {
+    await release();
+  }
+  const r = cli(s, 'abort', ID, '--delete-branch');
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(fs.existsSync(s.worktree), false);
+  assert.equal(hasBranch(s), false);
+  assert.equal(readStore(s, st => st.getRound(ID, 1).status), 'cancelled');
+});
+
+test('check 18: abort keeps the caller worktree and branch; --delete-branch warns branch_kept', t => {
+  const s = setupTask(t, { owner: 'caller' });
+  const r = cli(s, 'abort', ID, '--delete-branch');
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.json.worktree_removed, false);
+  assert.equal(r.json.branch_deleted, false);
+  assert.deepEqual(r.json.warnings.map(w => w.code), ['branch_kept']);
+  assert.ok(fs.existsSync(path.join(s.worktree, 'work.txt')));
+  assert.equal(branchSha(s, ID), s.base_sha);
+});

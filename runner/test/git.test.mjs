@@ -146,6 +146,23 @@ test('diffs: a clean round has empty patches and check_ok', t => {
   assert.deepEqual(d.files, []);
 });
 
+test('git runs in its cwd even when the runner inherits GIT_DIR, GIT_WORK_TREE or GIT_INDEX_FILE', t => {
+  const { repo, base } = repoIn(t);
+  const other = repoIn(t);
+  const keys = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE'];
+  const saved = Object.fromEntries(keys.map(k => [k, process.env[k]]));
+  t.after(() => { for (const k of keys) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } });
+  process.env.GIT_DIR = path.join(other.repo, '.git');
+  process.env.GIT_WORK_TREE = other.repo;
+  process.env.GIT_INDEX_FILE = path.join(other.repo, '.git', 'index');
+  assert.equal(resolveBase(repo, 'HEAD'), base);
+  write(repo, 'a.txt', 'mine\n');
+  const snap = snapshot({ worktree: repo, task_id: 'T1', name: 'r1', base_sha: base });
+  for (const k of keys) delete process.env[k];
+  assert.equal(git(repo, 'rev-parse', snap.ref), snap.sha);
+  assert.equal(git(other.repo, 'for-each-ref', 'refs/agent-task'), '');
+});
+
 test('resolveBase: a ref becomes a commit SHA; an unknown ref is bad_args', t => {
   const { repo, base } = repoIn(t);
   assert.equal(resolveBase(repo, 'master'), base);

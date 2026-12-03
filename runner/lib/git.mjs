@@ -11,6 +11,14 @@ import path from 'node:path';
 import { RunnerError } from './errors.mjs';
 
 const MAX_BUFFER = 1024 ** 3;
+// Set by git hooks and some shells; inherited, they would point every call at another repository or index.
+const REPO_ENV = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_PREFIX'];
+
+function gitEnv(extra) {
+  const env = { ...process.env };
+  for (const k of REPO_ENV) delete env[k];
+  return { ...env, ...extra };
+}
 const LOG_ARG_CHARS = 200;
 
 /** Ref of a snapshot: refs/agent-task/<task_id>/r<N> or .../aborted. */
@@ -21,13 +29,13 @@ function stdioFor(o) {
 }
 
 /**
- * Runs git. o: {env (added to process.env), input, stdout (fd), allow (exit codes that are not errors), log}.
+ * Runs git. o: {env (added to process.env without REPO_ENV), input, stdout (fd), allow (exit codes that are not errors), log}.
  * Anything else is an internal error carrying the tail of git's stderr.
  */
 function run(cwd, args, o = {}) {
   const started = Date.now();
   const r = spawnSync('git', args, {
-    cwd, env: o.env ? { ...process.env, ...o.env } : process.env, input: o.input, stdio: stdioFor(o),
+    cwd, env: gitEnv(o.env), input: o.input, stdio: stdioFor(o),
     encoding: 'utf8', maxBuffer: MAX_BUFFER, windowsHide: true,
   });
   const ok = !r.error && (o.allow ?? [0]).includes(r.status);
