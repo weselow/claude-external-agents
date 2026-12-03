@@ -24,7 +24,7 @@
 | Папка | Что там |
 |---|---|
 | `.claude-plugin/` | описание плагина; репозиторий сам себе источник плагина |
-| `skills/agent-task/` | навык (`SKILL.md`) — пока пусто |
+| `skills/agent-task/` | навык `SKILL.md` — всё, что читает оркестратор; в Claude Code — `external-agents:agent-task` |
 | `runner/` | runner, `adapters/` — модули исполнителей — пока пусто |
 | `config/` | `models.json` по исполнителям — пока пусто |
 | `templates/` | шаблоны промптов и схема отчёта — пока пусто |
