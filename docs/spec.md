@@ -186,13 +186,17 @@ pid worker и CLI, время старта и последнего событи�
 | `wait` | раунд `queued` или `running` |
 | `review` | последний раунд `completed` |
 | `revise_or_abort` | последний раунд закончился иначе |
+| `abort` | задача `open`, раундов нет и с создания задачи прошло больше 120 с: `submit` прерван до раунда 1; `status` добавляет предупреждение `prepare_lost` |
 | `none` | задача `accepted`, `aborted` или `failed` |
 
 Ответ: `task` (поля как в `result`), `rounds` — строки раундов из хранилища,
 у каждой `event` (состояние доставки события или `null`) и `paths` (файлы
 раунда; ещё не записанный — `null`), и `next_action`. `--round` оставляет
 один раунд. Задача открыта, а раундов нет (`submit` ещё готовит раунд 1), —
-`wait`.
+`wait`, пока не прошёл предел подготовки (120 с от `created_at`; в тестах —
+`AGENT_TASK_TEST_PREPARE_LIMIT_MS`). Позже это прерванный `submit`: `abort` и
+`prepare_lost` в `warnings` ответа (у `status` поле `warnings` есть всегда),
+а сверка (раздел 12) переводит такую задачу в `failed` с `reason=prepare`.
 
 ### 4.4 result
 
@@ -262,7 +266,8 @@ agent-task revise <task_id> --round <N> --request-id <id> --remarks <файл>
 `accept <task_id> [--round <N>] [--message <текст>] [--keep-worktree]` — по
 умолчанию последний раунд.
 
-- Предусловия: задача `open`, иначе `task_closed`; идёт раунд — `busy`; раунд
+- Предусловия: задача есть (нет её или нет базы состояния — `not_found`, база не
+  создаётся) и `open`, иначе `task_closed`; идёт раунд — `busy`; раунд
   `--round` не закончен — `not_finished`; снимок раунда лежит в
   `refs/agent-task/<task_id>/r<N>` (нет его или он не совпал со `snapshot_sha` раунда —
   `not_found`). Последний раунд отменён `abort`, который не дошёл до конца
@@ -297,7 +302,8 @@ agent-task revise <task_id> --round <N> --request-id <id> --remarks <файл>
 
 `abort <task_id> [--delete-branch]`:
 
-- Задача `open`, иначе `task_closed`. Идущий раунд останавливается (дерево
+- Задача есть (нет её или нет базы состояния — `not_found`, база не создаётся) и
+  `open`, иначе `task_closed`. Идущий раунд останавливается (дерево
   процессов), раунд — `cancelled` с `reason=abort`, снимком `…/aborted`,
   diff раунда и событием. Тот же снимок получает и ref раунда
   `refs/agent-task/<task_id>/r<N>`: повторный `abort` перезаписывает
@@ -615,6 +621,7 @@ agent-task revise <task_id> --round <N> --request-id <id> --remarks <файл>
 | Ошибка `--setup` | `failed`, `setup` |
 | Worker пропал | `failed`, `lost_process` |
 | Раунд не подготовлен (`submit`, `revise` до запуска worker) | `failed`, `prepare` |
+| `submit` прерван до раунда 1 (задача `open`, раундов нет, старше 120 с) | раунда нет; задача `failed`, `prepare` — тот же `task_id` можно отправить заново (`replaced_failed`) |
 
 - **Сверка** при каждом вызове runner, для каждого раунда `queued` или
   `running`:
@@ -627,6 +634,9 @@ agent-task revise <task_id> --round <N> --request-id <id> --remarks <файл>
   - пропавший раунд: CLI ещё жив (pid и время создания совпали) — остановить
     его дерево. Затем снимок текущего состояния, `failed` с `lost_process`,
     `session_id` из `events.jsonl`, событие в очередь.
+- Тот же срок 120 с — для задачи `open` без раундов: `submit` умер после записи
+  задачи и до раунда 1. Сверка переводит её в `failed` с `reason=prepare`
+  (ветку и worktree, если они остались, не трогает); до срока задача — `wait`.
 - Изменения, уже сделанные в worktree, не теряются: снимок берётся с текущего
   состояния, `revise` продолжает сессию.
 - Контекст сессии растёт с каждым раундом. Модуль сообщает занятую долю окна,
@@ -668,7 +678,8 @@ agent-task revise <task_id> --round <N> --request-id <id> --remarks <файл>
 только для тестов: известен runner лишь при `AGENT_TASK_TEST_ADAPTERS=1`, иначе
 `--agent fake` — `bad_args`, а `models list` и `doctor` его не показывают).
 Тесты сокращают сроки сверки переменными `AGENT_TASK_TEST_HEARTBEAT_MS` и
-`AGENT_TASK_TEST_LOST_AFTER_MS`; без них — 15 с и 120 с; опрос `--wait` —
+`AGENT_TASK_TEST_LOST_AFTER_MS`, срок подготовки `submit` —
+`AGENT_TASK_TEST_PREPARE_LIMIT_MS`; без них — 15 с, 120 с и 120 с; опрос `--wait` —
 `AGENT_TASK_TEST_POLL_MS`, без неё — 2 с. Скрипт — `agents.fake.script`, промпт через stdin или
 аргументом (`agents.fake.prompt`: `stdin` | `arg`).
 

@@ -101,6 +101,12 @@ export class Store {
 
   getTask(task_id) { return taskRow(this.db.prepare('SELECT * FROM tasks WHERE task_id = ?').get(task_id)); }
   findTaskByRequest(request_id) { return taskRow(this.db.prepare('SELECT * FROM tasks WHERE request_id = ?').get(request_id)); }
+  /** Open tasks with no round yet: a submit still preparing round 1, or one that died before it (section 12). */
+  openTasksWithoutRounds() {
+    return this.db.prepare(`SELECT * FROM tasks WHERE state = 'open'
+      AND NOT EXISTS (SELECT 1 FROM rounds r WHERE r.task_id = tasks.task_id) ORDER BY created_at, task_id`).all().map(taskRow);
+  }
+
   listTasks() { return this.db.prepare('SELECT * FROM tasks ORDER BY created_at, task_id').all().map(taskRow); }
 
   #requireTask(task_id) {

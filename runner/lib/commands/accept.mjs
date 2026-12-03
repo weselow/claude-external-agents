@@ -7,13 +7,7 @@ import { RunnerError } from '../errors.mjs';
 import { assertWorktreeFree, messageCommit, moveBranch, refSha, removeWorktree, repoLock, restoreBusyCheck, snapshotRef } from '../git.mjs';
 import { journal, taskDir } from '../journal.mjs';
 import { TERMINAL_STATUSES } from '../store.mjs';
-
-function openTask(store, task_id) {
-  const task = store.getTask(task_id);
-  if (!task) throw new RunnerError('not_found', `task ${task_id} not found`);
-  if (task.state !== 'open') throw new RunnerError('task_closed', `task ${task_id} is ${task.state}`);
-  return task;
-}
+import { assertOpen, openTask } from './status.mjs';
 
 // abort cancelled the last round, then stopped on worktree_busy: the task is still open, and the round ref holds
 // the abort snapshot ("agent-task <id> aborted"). Nothing to accept: the abort has to be finished.
@@ -46,8 +40,8 @@ function checkedSnapshot(task, round, log) {
 
 /** @param {Record<string, any>} opts  parsed keys (runner/lib/cli.mjs) @param {object} ctx  createContext() */
 export async function run(opts, ctx) {
-  const store = ctx.store();
-  const task = openTask(store, opts.task_id);
+  const { store, task } = openTask(ctx, opts.task_id); // no database yet: not_found, nothing created
+  assertOpen(task);
   const round = pickRound(store, task.task_id, opts.round);
   const log = journal(path.join(taskDir(ctx.stateRoot(), task.task_id), 'runner.log'), { task_id: task.task_id, round: round.round, command: 'accept' });
   const warnings = [restoreBusyCheck(task.worktree, log)].filter(Boolean);

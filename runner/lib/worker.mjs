@@ -13,15 +13,23 @@ import { RunnerError } from './errors.mjs';
 import * as git from './git.mjs';
 import { isAlive, killTree, spawnDetached } from './proc.mjs';
 import { buildPrompt, loadReportSchema, parseReport } from './prompt.mjs';
+import { journal } from './journal.mjs';
 import { TERMINAL_STATUSES } from './store.mjs';
 
 const HEARTBEAT_MS = 15_000;
 const LOST_AFTER_MS = 120_000;
 // Tests shorten the liveness timings (AGENT_TASK_TEST_HEARTBEAT_MS, AGENT_TASK_TEST_LOST_AFTER_MS);
 // without them a round gets the values of section 12.
+const ms = (value, fallback) => (Number(value) > 0 ? Number(value) : fallback);
 function timings(env = {}) {
-  const ms = (value, fallback) => (Number(value) > 0 ? Number(value) : fallback);
   return { heartbeat: ms(env.AGENT_TASK_TEST_HEARTBEAT_MS, HEARTBEAT_MS), lostAfter: ms(env.AGENT_TASK_TEST_LOST_AFTER_MS, LOST_AFTER_MS) };
+}
+
+// Section 4.3, 12: an open task with no round after this long is a submit that died before round 1.
+// Tests shorten it with AGENT_TASK_TEST_PREPARE_LIMIT_MS.
+const PREPARE_LIMIT_MS = 120_000;
+export function prepareLost(task, last, env = {}, now = Date.now()) {
+  return task.state === 'open' && !last && now - Date.parse(task.created_at) > ms(env.AGENT_TASK_TEST_PREPARE_LIMIT_MS, PREPARE_LIMIT_MS);
 }
 // After the CLI exits, a grandchild may still hold its stdout open; do not wait for it longer than this.
 const EXIT_GRACE_MS = 5_000;
@@ -551,6 +559,20 @@ export async function reconcile(ctx, store = ctx.store()) {
       ctx.stderr?.(`agent-task: reconcile ${row.task_id} r${row.round}: ${e.message}\n`);
       roundLog(roundDir(ctx.stateRoot(), row.task_id, row.round), row.task_id, row.round)('error', 'reconcile.failed', { message: e.message });
     }
+  }
+  for (const task of store.openTasksWithoutRounds()) failLostPrepare(ctx, store, task);
+}
+
+// A submit that died after the task record and before round 1: failed/prepare, so the same task_id can be
+// submitted again (replaced_failed). Branch and worktree it may have left are not touched here.
+function failLostPrepare(ctx, store, task) {
+  if (!prepareLost(task, null, ctx.env)) return;
+  const log = journal(path.join(taskDir(ctx.stateRoot(), task.task_id), 'runner.log'), { task_id: task.task_id, round: null, command: ctx.command });
+  try {
+    store.failTask(task.task_id, 'prepare');
+    log({ level: 'warn', event: 'reconcile.prepare_lost', created_at: task.created_at, branch: task.branch, worktree: task.worktree });
+  } catch (e) { // another command finished it first (task_closed): nothing left to do
+    log({ level: 'warn', event: 'reconcile.prepare_lost_skipped', message: e.message });
   }
 }
 

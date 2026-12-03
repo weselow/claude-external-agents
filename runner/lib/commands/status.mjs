@@ -5,6 +5,7 @@ import path from 'node:path';
 import { RunnerError } from '../errors.mjs';
 import { roundDir } from '../journal.mjs';
 import { TERMINAL_STATUSES } from '../store.mjs';
+import { prepareLost } from '../worker.mjs';
 
 const notFound = task_id => new RunnerError('not_found', `task ${task_id} not found`);
 
@@ -28,11 +29,23 @@ export function pickRound(store, task_id, n) {
   return row;
 }
 
+/** Commands that change a task need it open; anything else is task_closed. */
+export function assertOpen(task) {
+  if (task.state !== 'open') throw new RunnerError('task_closed', `task ${task.task_id} is ${task.state}`);
+}
+
 /** Section 4.3: what the orchestrator does next, by the task state and its last round. */
-export function nextAction(task, last) {
+export function nextAction(task, last, env = {}) {
   if (task.state !== 'open') return 'none';
+  if (prepareLost(task, last, env)) return 'abort'; // submit died before round 1: nothing will ever run
   if (!last || !TERMINAL_STATUSES.has(last.status)) return 'wait'; // no round yet: submit is still preparing it
   return last.status === 'completed' ? 'review' : 'revise_or_abort';
+}
+
+/** Warnings of status: prepare_lost for a submit that died before round 1. */
+export function prepareLostWarnings(task, last, env = {}) {
+  return prepareLost(task, last, env)
+    ? [{ code: 'prepare_lost', message: `submit of ${task.task_id} died before round 1: abort the task, or submit again with the same task_id` }] : [];
 }
 
 /** Task fields of status and result (section 4.4); rounds is the number of rounds. */
@@ -65,5 +78,6 @@ export async function run(opts, ctx) {
   const rows = opts.round === undefined ? all : [pickRound(store, task.task_id, opts.round)];
   const events = store.listEvents(task.task_id);
   const rounds = rows.map(row => roundState(row, events.find(e => e.round === row.round), roundDir(ctx.stateRoot(), task.task_id, row.round)));
-  return { task: taskInfo(task, all.length), rounds, next_action: nextAction(task, all.at(-1)) };
+  return { task: taskInfo(task, all.length), rounds, warnings: prepareLostWarnings(task, all.at(-1), ctx.env),
+    next_action: nextAction(task, all.at(-1), ctx.env) };
 }

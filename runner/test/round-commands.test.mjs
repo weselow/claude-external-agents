@@ -466,3 +466,45 @@ test('submit: a replaced failed task says replaced_failed: true', t => {
   assert.equal(r.json.replaced_failed, true);
   assert.equal(s.cli(['result', ID, '--wait']).code, 0);
 });
+
+// An interrupted submit: the task record exists, round 1 never opened (section 4.3, 12).
+function interruptedSubmit(s, id = ID) {
+  withStore(s.state, st => st.createTask({ task_id: id, request_id: 'lost-' + id, agent: 'fake', repo: s.repo, base_ref: 'master',
+    model: MODEL_A, effort: null, title: 'T', timeout_sec: 60, max_rounds: 5, setup: null, verify: [], options: {} }));
+}
+
+test('prepare_lost (R1): a submit that died before round 1 — wait within the limit, then the task is failed/prepare and a new submit replaces it', async t => {
+  const s = setup(t);
+  const env = { AGENT_TASK_TEST_PREPARE_LIMIT_MS: '1500' };
+  interruptedSubmit(s);
+  const fresh = s.cli(['status', ID], env);
+  assert.equal(fresh.code, 0, fresh.stderr);
+  assert.equal(fresh.json.task.state, 'open');
+  assert.equal(fresh.json.next_action, 'wait', 'submit may still be preparing round 1');
+  assert.deepEqual(fresh.json.warnings, []);
+  await sleep(2000);
+  const late = s.cli(['status', ID], env);
+  assert.equal(late.code, 0, late.stderr);
+  assert.equal(late.json.task.state, 'failed');
+  assert.equal(late.json.next_action, 'none');
+  assert.equal(s.task().reason, 'prepare');
+  s.scenario(done('s1', 'a.txt'));
+  const again = s.cli(['submit', '--agent', 'fake', '--base', 'master', '--statement', s.files.statement,
+    '--request-id', 'req-new', '--task-id', ID, '--wait'], env);
+  assert.equal(again.code, 0, again.stderr);
+  assert.equal(again.json.task.state, 'open');
+  assert.equal(s.task().reason, null);
+});
+
+test('prepare_lost (R1): nextAction of an open task without rounds past the limit is abort, with the prepare_lost warning', async () => {
+  const { nextAction, prepareLostWarnings } = await import('../lib/commands/status.mjs');
+  const old = { state: 'open', created_at: new Date(Date.now() - 200_000).toISOString() };
+  const young = { state: 'open', created_at: new Date().toISOString() };
+  assert.equal(nextAction(old, null, {}), 'abort');
+  assert.deepEqual(prepareLostWarnings(old, null, {}).map(w => w.code), ['prepare_lost']);
+  assert.equal(nextAction(young, null, {}), 'wait');
+  assert.deepEqual(prepareLostWarnings(young, null, {}), []);
+  assert.equal(nextAction(old, null, { AGENT_TASK_TEST_PREPARE_LIMIT_MS: '300000' }), 'wait', 'the limit comes from the environment');
+  assert.equal(nextAction(old, { status: 'completed' }, {}), 'review', 'a task with a round is not a lost submit');
+  assert.equal(nextAction({ ...old, state: 'failed' }, null, {}), 'none');
+});

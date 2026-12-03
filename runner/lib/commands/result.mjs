@@ -92,7 +92,7 @@ export function resultBody(ctx, task, row, { includePatch = false } = {}) {
     usage: usageInfo(res),
     warnings: res?.warnings ?? [],
     paths: res?.paths ?? defaultPaths(dir),
-    next_action: nextAction(task, rounds.at(-1)),
+    next_action: nextAction(task, rounds.at(-1), ctx.env),
   };
 }
 

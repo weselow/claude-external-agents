@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { prepareWorktree, snapshot, snapshotRef } from '../lib/git.mjs';
 import { openStore } from '../lib/store.mjs';
-import { git, runCli, tmpDir } from './helpers.mjs';
+import { git, pluginCopy, runCli, tmpDir } from './helpers.mjs';
 
 const ID = 'CEA-99';
 
@@ -331,4 +331,15 @@ test('check 17: a second abort after worktree_busy keeps a ref on the cancelled 
   assert.notEqual(r.json.snapshot_sha, first, 'the second abort snapshots the later state');
   assert.equal(readStore(s, st => st.getRound(ID, 1).snapshot_sha), first);
   assert.equal(git(s.repo, 'rev-parse', snapshotRef(ID, 'r1')), first, 'the cancelled round snapshot keeps a ref');
+});
+
+test('accept and abort on an empty state directory are not_found and do not create the database (R2)', t => {
+  const { entry } = pluginCopy(t);
+  const state = path.join(tmpDir(t), 'none');
+  for (const args of [['accept', 'X-1'], ['abort', 'X-1'], ['abort', 'X-1', '--delete-branch'], ['accept', 'X-1', '--round', '1']]) {
+    const r = runCli(args, { entry, env: { AGENT_TASK_STATE_DIR: state } });
+    assert.equal(r.code, 4, args.join(' ') + ': ' + r.stderr);
+    assert.equal(r.json.error.code, 'not_found', args.join(' '));
+    assert.equal(fs.existsSync(state), false, args.join(' ') + ': state root must not be created');
+  }
 });
