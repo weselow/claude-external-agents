@@ -317,9 +317,11 @@ test('worktreeBusy: a process with its cwd inside holds the worktree', { skip: p
   const p = prepareWorktree({ repo, task_id: 'T1', agent: 'glm', base_sha: base });
   assert.equal(worktreeBusy(p.worktree), false);
   const { spawn } = await import('node:child_process');
-  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { cwd: p.worktree, stdio: 'ignore' });
+  // 'spawn' fires before the child has opened its current directory; wait until its own code runs.
+  const child = spawn(process.execPath, ['-e', 'process.stdout.write("up"); setInterval(() => {}, 1000)'],
+    { cwd: p.worktree, stdio: ['ignore', 'pipe', 'ignore'] });
   try {
-    await new Promise(r => child.once('spawn', r));
+    await new Promise(r => child.stdout.once('data', r));
     assert.equal(worktreeBusy(p.worktree), true);
     assert.equal(worktreeBusy(p.worktree, { platform: 'linux' }), false, 'outside Windows there is no rename check');
     assert.ok(fs.existsSync(p.worktree), 'the check leaves the worktree in place');
