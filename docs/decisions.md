@@ -30,3 +30,28 @@
    первой рабочей версии»). Архив оценок 1c-oko и постановки 1c-oko
    (`docs/sources/1c-oko-reviews/`, `docs/sources/briefs/`) и адрес YouTrack
    (`.claude/protocol.json`) в репозиторий не входят — лежат только локально.
+
+Приняты 2026-12-03 по открытым вопросам `docs/spec.md` (CEA-2).
+
+9. **Пользовательский конфиг Codex не отключается.** MCP-серверы и вход —
+   выбор пользователя. Модель, усилие и песочницу runner передаёт явно при
+   каждом запуске; `agents.codex.ignore_user_config` (по умолчанию `false`)
+   включает `--ignore-user-config`.
+10. **zcode — без фоновых подагентов.** Runner передаёт
+    `--agent-always-background off`; проверка — в живом прогоне (CEA-7).
+11. **Состояние runner — вне плагина.** `%LOCALAPPDATA%\agent-task` (на других
+    ОС `$XDG_STATE_HOME/agent-task` или `~/.local/state/agent-task`),
+    переопределение — переменная `AGENT_TASK_STATE_DIR`. Обновление плагина не
+    должно стирать состояние.
+12. **Служебные команды первой версии:** обязательны `worker`, `doctor`,
+    `models list`; `cancel`, `verify`, `models probe`, `models refresh`
+    (только `glm`), `list` — по готовности.
+13. **Готовый worktree принимается**, если он чист, в нём выбрана нужная ветка
+    и его HEAD равен базовому SHA (так работает claude-protocol:
+    `.worktrees/<ID>` с веткой `<ID>`); иначе `worktree_exists`. Такой
+    worktree и его ветку runner не удаляет.
+14. **Сообщение коммита при `accept`** — ключ `--message` (поле `message` в
+    `--input`), по умолчанию `agent-task <task_id> r<N>`.
+15. **Переживёт ли worker конец фоновой команды Claude Code** — отдельная живая
+    проверка, не автотест; запасной путь — запуск worker через планировщик
+    задач Windows.

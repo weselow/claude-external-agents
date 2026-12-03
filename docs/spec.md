@@ -79,21 +79,23 @@
 - Вызов: `agent-task <команда> [ключи]` либо `agent-task <команда> --input <файл|->`
   с одним JSON-объектом (решение 5). Ключи JSON — длинные имена ключей командной
   строки с `_` вместо `-` (`request_id`, `max_rounds`); повторяемый ключ —
-  массив; ключ без значения — `true`. Смешивать `--input` с другими ключами
-  нельзя: `bad_args`.
+  массив; ключ без значения — `true`. Позиционные аргументы: `<task_id>` —
+  поле `task_id`, `<id>` у `models probe` — поле `model`. Смешивать `--input`
+  с другими ключами нельзя: `bad_args`.
 - stdout — ровно один JSON-объект в UTF-8; stderr — диагностика для человека.
   Успех: `{"ok": true, …}`. Ошибка: `{"ok": false, "error": {"code": "…", "message": "…"}}`.
 - Коды выхода: 0 — команда выполнена (это не статус задачи); 1 — внутренняя
   ошибка (`internal`); 2 — ошибка аргументов (`bad_args`, `unsupported_option`,
   `unknown_model`); 3 — предусловие не выполнено (`busy`, `stale_round`,
-  `max_rounds`, `branch_exists`, `worktree_exists`, `worktree_busy`,
+  `max_rounds`, `task_exists`, `branch_exists`, `worktree_exists`, `worktree_busy`,
   `not_finished`, `task_closed`); 4 — не найдено (`not_found`); 5 — только с
   `--wait`: раунд закончился не в `completed`.
 - Входные тексты — UTF-8, BOM и CRLF допускаются. Относительные пути считаются
   от текущего каталога. Пути в ответах абсолютные.
 - `task_id`: шаблон `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`. Задаёт вызывающий
   (например, `CEA-12`) или runner: `T-<ГГГГММДД>-<6 hex>`. Входит в имена ветки,
-  ref и каталогов.
+  ref и каталогов. Занятый `task_id` — `task_exists`, кроме задачи в `failed`
+  (раздел 4.2).
 - `request_id` обязателен для `submit` и `revise`, уникален для задачи (у
   `submit`) или раунда (у `revise`). Уникальность держит хранилище. Повтор
   возвращает существующую запись с `"duplicate": true` и ничего не запускает.
@@ -119,7 +121,14 @@ agent-task submit --agent codex|glm --base <ref> --statement <файл> --reques
   берёт, только если ключа нет: ветка `<agent>/<task_id>`, worktree
   `<родитель репозитория>/.agent-worktrees/<имя репозитория>/<task_id>`.
   Существующая ветка — `branch_exists`, существующий непустой путь —
-  `worktree_exists`.
+  `worktree_exists`. Исключение — готовый worktree (так работает
+  claude-protocol: `.worktrees/<ID>` с веткой `<ID>`): он принимается, если
+  зарегистрирован в репозитории (`git worktree list`), чист
+  (`git status --porcelain` пуст, включая неотслеживаемые файлы), в нём
+  выбрана ветка задачи и его HEAD равен базовому SHA; иначе `worktree_exists`.
+  Такой worktree и его ветка принадлежат вызывающему
+  (`options.worktree_owner = "caller"`): runner их не удаляет — ни при откате
+  `submit`, ни при `accept` и `abort`.
 - `--title` — по умолчанию первая непустая строка постановки, до 80 знаков.
 - `--model`, `--effort` — раздел 8. Уровень усилия — отдельным ключом, а не
   суффиксом `id$уровень`: в Bash `$уровень` раскрывается в пустую строку.
@@ -132,9 +141,15 @@ agent-task submit --agent codex|glm --base <ref> --statement <файл> --reques
 - `--disallow` — запрет инструментов исполнителя; поддерживает только `glm`.
 - Синхронная часть: проверка входов и окружения, SHA базы, ветка и worktree,
   копия постановки в `statement.md`, раунд 1 в `queued`, запуск worker.
-  Ошибка здесь откатывает созданное (worktree и ветка удаляются), задача
-  остаётся в хранилище с `failed` и `reason=prepare` — повтор того же
-  `request_id` вернёт её же, для новой попытки нужен новый `request_id`.
+  Ошибка здесь откатывает то, что создала сама команда (свои ветку и
+  worktree; чужие, как при `branch_exists`, не трогает), задача остаётся в
+  хранилище с `failed` и `reason=prepare`. Повтор того же `request_id` вернёт
+  её же. Новая попытка — с новым `request_id`. Если `task_id` задан вызывающим
+  (например, `CEA-12`) и задача с ним в `failed`, она заменяется: её строки
+  (задача и раунды) удаляются из хранилища, каталог переименовывается в
+  `tasks/<task_id>.failed-<ГГГГММДДЧЧММСС>/` для разбора, задача создаётся
+  заново, в ответе `"replaced_failed": true`. Задачу в `open`, `accepted` или
+  `aborted` заменить нельзя — `task_exists`.
 - Без `--wait` команда возвращается за секунды. С `--wait` после запуска
   worker ждёт конца раунда и печатает то же, что `result` (раздел 4.4).
 - Ответ без `--wait`:
@@ -219,41 +234,77 @@ agent-task revise <task_id> --round <N> --request-id <id> --remarks <файл>
 
 ### 4.6 accept
 
-`accept <task_id> [--round <N>] [--keep-worktree]` — по умолчанию последний
-раунд; он закончен, активных нет. Переводит ветку задачи на снимок раунда и
-удаляет worktree — только после проверки, что снимок лежит в
-`refs/agent-task/<task_id>/r<N>`. Процессы, оставленные моделью, держат
-worktree — `worktree_busy`, ничего не удаляется. Push и слияние — за
-вызывающим.
+`accept <task_id> [--round <N>] [--message <текст>] [--keep-worktree]` — по
+умолчанию последний раунд.
+
+- Предусловия: задача `open`, иначе `task_closed`; идёт раунд — `busy`; раунд
+  `--round` не закончен — `not_finished`; снимок раунда лежит в
+  `refs/agent-task/<task_id>/r<N>`.
+- Коммит для ветки: без `--message` — сам снимок (сообщение
+  `agent-task <task_id> r<N>`); с `--message` (поле `message` в `--input`) —
+  новый коммит `commit-tree` с деревом и родителем снимка и этим сообщением
+  (например, `CEA-12: …`). Ref снимка не меняется.
+- Ветка встаёт на коммит вместе с индексом worktree: если в worktree выбрана
+  ветка задачи — `git -C <worktree> reset --mixed <коммит>` (ветка и индекс
+  переезжают, файлы не трогаются, `git status` чист); иначе (`head_moved` на
+  другую ветку) — `update-ref refs/heads/<ветка>`.
+- Затем worktree удаляется: `git worktree remove --force` (всё уже в снимке).
+  С `--keep-worktree` и у готового worktree вызывающего (раздел 4.2) он
+  остаётся, дальше им распоряжается вызывающий.
+- Процессы, оставленные моделью, держат worktree — `worktree_busy` (проверка
+  до перевода ветки), ничего не меняется.
+- Задача — `accepted`. Push и слияние — за вызывающим.
 
 ### 4.7 abort
 
-`abort <task_id> [--delete-branch]` — останавливает активный раунд (раунд
-получает `cancelled`), сохраняет снимок текущего состояния в
-`refs/agent-task/<task_id>/aborted`, удаляет worktree. Задача — `aborted`.
+`abort <task_id> [--delete-branch]`:
+
+- Задача `open`, иначе `task_closed`. Идущий раунд останавливается (дерево
+  процессов), раунд — `cancelled`.
+- Снимок текущего состояния — в `refs/agent-task/<task_id>/aborted`; снимки
+  раундов остаются.
+- Worktree удаляется (`git worktree remove --force`), кроме готового worktree
+  вызывающего. Занят процессами — `worktree_busy`, ничего не удалено, задача
+  остаётся `open`; повторный `abort` доделывает.
+- Ветка задачи по умолчанию остаётся где была; `--delete-branch` удаляет её
+  (`git branch -D`). Ветку готового worktree вызывающего не удаляет —
+  предупреждение `branch_kept`.
+- Задача — `aborted`.
 
 ### 4.8 Служебные команды
 
-| Команда | Назначение |
-|---|---|
-| `worker --task <id> --round <N>` | Внутренняя: ведёт раунд (раздел 5). Оркестратор её не вызывает |
-| `cancel <task_id>` | Останавливает активный раунд (`cancelled`, снимок, событие); задача открыта для `revise` |
-| `verify <task_id> [--round <N>] [--cmd "<команда>"]…` | Выполняет команды приёмки и дополняет `checks.verify` раунда; без `--cmd` — команды задачи |
-| `models list [--agent <a>]` | Модели из `config/models.json` и модель по умолчанию |
-| `models probe --agent <a> <id>` | Пробный запуск: запрошенная и фактическая модель (тратит токены) |
-| `doctor [--agent <a>]` | Версии Node, Git и CLI, вход в аккаунт, пути конфигов, доступ к каталогу состояния |
-| `list [--active\|--all] [--repo <путь>]` | Задачи и их состояния |
+| Команда | Назначение | Версия 1 |
+|---|---|---|
+| `worker --task <id> --round <N>` | Внутренняя: ведёт раунд (раздел 5). Оркестратор её не вызывает | обязательна |
+| `cancel <task_id>` | Останавливает активный раунд (`cancelled`, снимок, событие); задача открыта для `revise` | по готовности |
+| `verify <task_id> [--round <N>] [--cmd "<команда>"]…` | Выполняет команды приёмки и дополняет `checks.verify` раунда; без `--cmd` — команды задачи | по готовности |
+| `models list [--agent <a>]` | Модели из `config/models.json` и модель по умолчанию | обязательна |
+| `models probe --agent <a> <id>` | Пробный запуск: запрошенная и фактическая модель (тратит токены) | по готовности |
+| `models refresh --agent <a>` | Перестраивает список по каталогу CLI (около 40 тыс. токенов) и предлагает сохранить его в `config/models.json`; у модуля без каталога — `unsupported_option` | по готовности, `glm` |
+| `doctor [--agent <a>]` | Версии Node, Git и CLI, вход в аккаунт, пути конфигов, доступ к каталогу состояния | обязательна |
+| `list [--active\|--all] [--repo <путь>]` | Задачи и их состояния | по готовности |
 
-Какие из них обязательны в первой версии runner — открытый вопрос 9.
+Состав первой версии решён (вопрос 9).
 
 ## 5. Worker: один раунд
 
 Процесс `agent-task worker --task <id> --round <N>`, запущенный через
 `spawn(process.execPath, [runner, 'worker', …], {detached: true, stdio: 'ignore', windowsHide: true})`
 и отвязанный (`unref`). Живёт дольше команды оркестратора и его сессии.
+Запустившая команда (`submit`, `revise`) сразу пишет pid из `spawn` в раунд
+(`worker_pid`): сверка (раздел 12) не примет свежий раунд `queued` за пропавший.
 
-1. Помечает раунд `running`, пишет свой pid и время старта, затем раз в 15 с
-   обновляет `heartbeat_at`.
+Запасной путь (вопрос 12), если проверка 23 раздела 14 покажет, что Claude Code
+завершает и отсоединённых потомков фоновой команды: worker запускается через
+планировщик задач Windows — `schtasks /Create /TN agent-task-<task_id>-r<N>
+/SC ONCE /ST 00:00 /F /TR "<команда worker>"`, затем `schtasks /Run /TN …`;
+стартовав, worker удаляет задание. Он тогда потомок службы планировщика, а не
+фоновой команды. Pid пишет только сам worker, сверка ждёт его по `created_at`.
+У `/TR` предел длины (около 260 знаков): длинную команду — в `worker.cmd`
+каталога раунда.
+
+1. Помечает раунд `running`, подтверждает свой pid, пишет время старта и
+   первый `heartbeat_at`, затем обновляет его раз в 15 с.
 2. Только в раунде 1: выполняет `--setup`. Ошибка — раунд `failed`,
    `reason=setup`, CLI не запускается.
 3. Собирает окружение: наследует переменные процесса, удаляет общие лишние
@@ -266,7 +317,9 @@ worktree — `worktree_busy`, ничего не удаляется. Push и сл
    создания.
 6. По ходу: первый `session_id` сразу сохраняет в раунд; фактическую модель
    сверяет с запрошенной (несовпадение — остановить, `failed`,
-   `reason=model_mismatch`); обновляет время последнего события.
+   `reason=model_mismatch`); копит предупреждения модуля (`warnings` из
+   `parseLine`, например отказы разрешений и записи вне worktree —
+   приложение Б); обновляет время последнего события.
 7. Ждёт конца процесса. `timeout_sec` — предел на раунд; `stall_timeout_sec` —
    предел без событий (по умолчанию выключен: долгий тест тоже молчит). При
    превышении останавливает дерево процессов (раздел 9).
@@ -291,7 +344,7 @@ worktree — `worktree_busy`, ничего не удаляется. Push и сл
 табуляции доходят до модели как есть.
 
 - Первая строка: `[agent-task:<task_id> r<N>] <заголовок>` — по ней сессия
-  находится в списке сессий исполнителя. Промпт не начинается с `/`.
+  находится в списке сессий исполнителя.
 - `templates/first.md` — постановка; условия работы: оставаться в текущем
   worktree, следовать `AGENTS.md`, без commit, push и смены веток; не задавать
   вопросов, допущения записать в отчёт; проверить критерии приёмки; как вернуть
@@ -448,7 +501,7 @@ worktree — `worktree_busy`, ничего не удаляется. Push и сл
     `options` (JSON), `state`, `reason`, `created_at`, `closed_at`;
   - `rounds`: (`task_id`, `round`) — ключ, `request_id` (уникален в задаче),
     `kind` (`first`, `revise`, `new_session`), `status`, `reason`,
-    `session_id`, `worker_pid`, `cli_pid`, `cli_started_at`,
+    `session_id`, `created_at`, `worker_pid`, `cli_pid`, `cli_started_at`,
     `heartbeat_at`, `last_event_at`, `started_at`, `finished_at`,
     `exit_code`, `snapshot_sha`, `actual_model`;
   - `events`: `event_id` (ключ), `task_id`, `round`, `delivery` (`none`,
@@ -460,10 +513,12 @@ worktree — `worktree_busy`, ничего не удаляется. Push и сл
   удаление ветки) идут под блокировкой репозитория из `repo_locks` (берётся в
   `BEGIN IMMEDIATE`, считается брошенной через 60 с): параллельные задачи
   одного репозитория не сталкиваются на файлах `.lock` git.
-- Каталог состояния `state_root` — по умолчанию `state/` в корне плагина
-  (в `.gitignore`), переопределяется переменной `AGENT_TASK_STATE` или
-  конфигом. Права — только пользователю. Внутри: `agent-task.db`, `events/`,
-  `tasks/<task_id>/` с `task.json`, `statement.md` и каталогами `r<N>/`
+- Каталог состояния `state_root` — вне каталога плагина, чтобы обновление
+  плагина его не стёрло: на Windows `%LOCALAPPDATA%\agent-task`, на других ОС
+  `$XDG_STATE_HOME/agent-task`, без этой переменной — `~/.local/state/agent-task`.
+  Переопределяется переменной `AGENT_TASK_STATE_DIR`, затем ключом
+  `state_root` конфига. Права — только пользователю. Внутри: `agent-task.db`,
+  `events/`, `tasks/<task_id>/` с `task.json`, `statement.md` и каталогами `r<N>/`
   (`prompt.md`, `events.jsonl`, `stderr.log`, `runner.log`, `report.md`,
   `report.json`, `result.json`, файлы diff, `changed-files.json`, журналы
   `setup` и `verify`, файлы модуля).
@@ -473,7 +528,7 @@ worktree — `worktree_busy`, ничего не удаляется. Push и сл
 
 | Ключ | По умолчанию | Значение |
 |---|---|---|
-| `state_root` | `<плагин>/state` | каталог состояния |
+| `state_root` | `%LOCALAPPDATA%\agent-task` (раздел 11) | каталог состояния; переменная `AGENT_TASK_STATE_DIR` важнее |
 | `worktrees_root` | `<родитель репозитория>/.agent-worktrees` | для worktree по умолчанию |
 | `timeout_sec` | 3600 | предел раунда |
 | `stall_timeout_sec` | 0 (выключен) | предел без событий |
@@ -492,7 +547,7 @@ worktree — `worktree_busy`, ничего не удаляется. Push и сл
 |---|---|
 | Модуль признал раунд законченным штатно | `completed` |
 | Модуль признал ошибку исполнителя | `failed`, причина от модуля |
-| CLI убит сигналом (коды 129, 130, 143) | `terminated` |
+| Модуль признал остановку сигналом | `terminated` |
 | Предел времени / предел без событий | `timeout` / `stalled` |
 | `cancel` или `abort` | `cancelled` |
 | Фактическая модель не та | `failed`, `model_mismatch` |
@@ -504,10 +559,13 @@ worktree — `worktree_busy`, ничего не удаляется. Push и сл
   `running`:
   - `result.json` раунда есть, а статус не конечный — дописать статус и
     событие из файла;
-  - pid worker не жив или `heartbeat_at` старше 120 с — раунд пропал. CLI
-    ещё жив (pid и время создания совпали) — остановить его дерево. Затем
-    снимок текущего состояния, `failed` с `lost_process`, `session_id` из
-    `events.jsonl`, событие в очередь.
+  - раунд пропал, если известен `worker_pid` и процесс не жив; или последний
+    `heartbeat_at` старше 120 с; или `heartbeat_at` ещё нет, а `created_at`
+    старше 120 с (worker не стартовал или команда упала до его запуска).
+    Свежий `queued`, у которого worker ещё не отметился, — не пропажа;
+  - пропавший раунд: CLI ещё жив (pid и время создания совпали) — остановить
+    его дерево. Затем снимок текущего состояния, `failed` с `lost_process`,
+    `session_id` из `events.jsonl`, событие в очередь.
 - Изменения, уже сделанные в worktree, не теряются: снимок берётся с текущего
   состояния, `revise` продолжает сессию.
 - Контекст сессии растёт с каждым раундом. Модуль сообщает занятую долю окна,
@@ -530,7 +588,7 @@ worktree — `worktree_busy`, ничего не удаляется. Push и сл
 | `doctor(config)` | — | список проверок `{name, ok, detail}`: версия, вход в аккаунт, нужные файлы |
 | `envRules(config)` | — | `{strip: [префиксы], set: {имя: значение}}` |
 | `prepareLaunch(ctx)` | `{kind, round, task_id, prompt_path, prompt_chars, session_id, model, effort, worktree, round_dir, options}` | `{args, env, stdin: 'prompt' \| 'closed', cleanup: [пути]}` |
-| `parseLine(line, state)` | строка stdout | обновления: `session_id`, `actual_model`, `usage`, `final_text`, `outcome` |
+| `parseLine(line, state)` | строка stdout | обновления: `session_id`, `actual_model`, `usage`, `final_text`, `outcome`, `warnings` |
 | `finish(ctx)` | код выхода, сигнал, накопленное `state`, путь `stderr.log` | `{status, reason, message, report_text, session_id, usage, context}` |
 | `reportInstructions` | — | текст для `{{report_instructions}}` |
 | `supports` | — | `{disallow: bool}` |
@@ -557,8 +615,9 @@ worktree — `worktree_busy`, ничего не удаляется. Push и сл
 3. Исполнитель выполняет правило из `AGENTS.md`, о котором постановка молчит
    (К, Г). Живая.
 4. `submit` без `--wait` возвращает `task_id` за секунды, раунд идёт в
-   отсоединённом worker; worker переживает завершение вызвавшей команды (Г).
-   Авто.
+   отсоединённом worker; worker переживает завершение вызвавшей команды;
+   `status` сразу после `submit` не помечает раунд пропавшим (Г, Т). Авто.
+   Конец фоновой команды Claude Code — пункт 23.
 5. `submit --wait` кончается вместе с раундом и печатает `result`; ошибка
    исполнителя, таймаут и остановка тоже кончают ожидание, с кодом 5 —
    оркестратор просыпается без периодических запросов модели (К, Г). Авто.
@@ -589,65 +648,95 @@ worktree — `worktree_busy`, ничего не удаляется. Push и сл
     игнорируемые — нет (Г). Авто.
 16. `accept` переводит ветку на снимок и удаляет worktree только после проверки
     ref; `result` и diff остаются доступны. Занятый worktree — `worktree_busy`,
-    ничего не удалено (Г). Авто.
+    ничего не удалено. С `--message` у ветки новый коммит с этим сообщением,
+    с `--keep-worktree` worktree остаётся и `git status` в нём чист. Закрытая
+    задача — `task_closed`, идущий раунд — `busy` (Г, Т). Авто.
 17. `abort` останавливает раунд, сохраняет снимок в `…/aborted`, удаляет
-    worktree (Т). Авто.
+    worktree; `--delete-branch` удаляет ветку; закрытая задача — `task_closed`
+    (Т). Авто.
 18. Ветка и путь worktree от вызывающего берутся как есть; свои имена — только
-    без ключей; занятые ветка или путь — `branch_exists` / `worktree_exists`
-    (Т, решение 6). Авто.
-19. Ошибка синхронной части `submit` откатывает ветку и worktree, задача —
-    `failed` с `prepare` (Т). Авто.
+    без ключей; занятые ветка или путь — `branch_exists` / `worktree_exists`.
+    Готовый чистый worktree на ветке задачи и базовом SHA принимается, `accept`
+    и `abort` не удаляют ни его, ни ветку; грязный или на другом SHA —
+    `worktree_exists` (Т, решение 6, вопрос 10). Авто.
+19. Ошибка синхронной части `submit` откатывает созданные ею ветку и
+    worktree, задача — `failed` с `prepare`. Повтор с тем же `task_id` и новым
+    `request_id` заменяет `failed`-задачу (`replaced_failed: true`), у задачи
+    в `open` — `task_exists` (Т). Авто.
 20. Неизвестная или выключенная модель, неверный уровень усилия, ключ, который
     модуль не поддерживает, — код 2 до создания чего-либо (Т). Авто.
 21. Отчёт без JSON или не по схеме: `report.md` есть, `report.json` в
     `result` — `null`, предупреждение `report_format` (Т). Авто.
 22. `glm`: фактическая модель не та — остановка, `failed` с
     `model_mismatch` (Г). Авто.
-23. Версия 2: сбой webhook повторяет доставку с тем же `event_id` без
+23. `submit --wait` запущен фоновой командой Claude Code на Windows; команда
+    кончилась сама, в другом прогоне — прервана пользователем. В обоих случаях
+    worker дожил, раунд закончен, `result` отдаёт итог (вопрос 12). Живая, но
+    без модели: подменный CLI, который спит дольше команды; автотест этого не
+    покажет. Провал — запасной путь из раздела 5.
+24. Версия 2: сбой webhook повторяет доставку с тем же `event_id` без
     повторного запуска исполнителя (К, Г). Не в первой версии.
 
 ## 15. Открытые вопросы
 
+### Открыто до живого прогона (CEA-7)
+
+У каждого — как runner ведёт себя до проверки.
+
 1. **Codex: песочница при продолжении.** У `codex exec resume` нет ключа
    `--sandbox`. Разбор принимает `codex exec --sandbox … resume …` (справка
    выводится), но применяется ли ключ к продолженной сессии — не проверено.
-   Запасной путь — `-c sandbox_mode="…"`. Проверить первым живым прогоном.
+   До проверки модуль передаёт оба: `--sandbox <режим>` перед `resume` и
+   `-c sandbox_mode="<режим>"` после него (приложение А); `danger-full-access`
+   не передаётся никогда.
 2. **Codex: коды выхода и поля событий.** Имена `thread.started`,
    `turn.started`, `turn.completed`, `turn.failed`, `item.*` есть в
    исполняемом файле, но состав полей, событие ошибки и коды выхода не
-   проверены. Таблица исходов в приложении А предварительная.
+   проверены. До проверки: `completed` — только код 0 вместе с
+   `turn.completed`, всё прочее — `failed` (таблица исходов приложения А);
+   незнакомые события остаются в `events.jsonl` и пропускаются; остановку
+   сигналом модуль не признаёт.
 3. **Codex: фактическая модель.** Сообщают ли события `--json` модель — не
-   известно. Пока `actual_model: null` и `model_unverified`.
+   известно. До проверки: `actual_model: null`, предупреждение
+   `model_unverified`, раунд не останавливается.
 4. **Codex: `workspace-write` на Windows.** Нужна ли настройка песочницы
    (в поставке есть `codex-windows-sandbox-setup.exe`), есть ли сеть (модели
    может понадобиться `npm ci`), может ли модель писать в `.git` основного
-   репозитория из worktree (он вне рабочего корня).
+   репозитория из worktree (он вне рабочего корня). До проверки: режим
+   `workspace-write`; песочница не поднялась — `failed`, `cli_error` с хвостом
+   stderr, без отката к более широким правам. Сеть модели не обещается:
+   зависимости ставит `--setup` до запуска модели.
 5. **Codex: строгость `--output-schema`.** Требует ли CLI строгую схему (все
-   поля в `required`). Схема в разделе 6 написана строгой на этот случай.
-6. **Codex: пользовательский конфиг.** `~/.codex/config.toml` (MCP-серверы,
-   профили, хуки) действует и в запусках runner. Запускать ли с
-   `--ignore-user-config` ради одинакового поведения — решает пользователь.
-7. **zcode: фоновые подагенты.** Справка 0.18.3 показывает
-   `--agent-always-background` со значением `on` по умолчанию для `--prompt`.
-   Не кончается ли раунд раньше подагентов — не проверено; возможно, передавать
-   `off`.
-8. **Каталог состояния внутри плагина.** `state/` в корне плагина (соглашение
-   проекта) может пропасть при обновлении плагина, если Claude Code заменяет
-   его каталог. Оставить или перенести по умолчанию в
-   `%LOCALAPPDATA%\agent-task`?
-9. **Служебные команды в первой версии.** Предложение: `worker`, `doctor`,
-   `models list` обязательны; `cancel`, `verify`, `models probe`, `list` — по
-   готовности.
-10. **Готовый worktree от вызывающего.** claude-protocol сам создаёт
-    `.worktrees/<ID>` с веткой `<ID>`. Принимать ли существующий чистый
-    worktree на базовом SHA вместо `worktree_exists`?
-11. **Сообщение коммита при `accept`.** Ветка встаёт на снимок с сообщением
-    `agent-task <task_id> r<N>`. Нужен ли ключ с сообщением от вызывающего
-    (например, `CEA-12: …`), или вызывающий переписывает коммит сам?
-12. **Переживёт ли worker конец фоновой команды Claude Code на Windows.** Если
-    Claude Code завершает дерево процессов фоновой команды, отсоединённого
-    `spawn` мало — нужен запуск через планировщик задач. Проверяется пунктом 4
-    раздела 14.
+   поля в `required`). До проверки: схема строгая (раздел 6) и годится в
+   обоих случаях; CLI отверг схему — `failed`, `cli_error`, без повтора без
+   схемы.
+
+### Решено 2026-12-03
+
+Решения ведущего, записаны в [docs/decisions.md](decisions.md), пп. 9–15.
+
+6. **Codex: пользовательский конфиг.** Решено: `~/.codex/config.toml` не
+   отключается (MCP-серверы и вход — выбор пользователя), но модель, усилие и
+   песочница передаются явно при каждом запуске. Ключ
+   `agents.codex.ignore_user_config`, по умолчанию `false` (приложение А).
+7. **zcode: фоновые подагенты.** Решено: передаётся
+   `--agent-always-background off` (приложение Б); что раунд не кончается
+   раньше подагентов — проверка живого прогона (CEA-7).
+8. **Каталог состояния внутри плагина.** Решено: по умолчанию вне плагина —
+   `%LOCALAPPDATA%\agent-task`, переменная `AGENT_TASK_STATE_DIR` (раздел 11).
+9. **Служебные команды в первой версии.** Решено: `worker`, `doctor`,
+   `models list` обязательны; `cancel`, `verify`, `models probe`,
+   `models refresh`, `list` — по готовности (раздел 4.8).
+10. **Готовый worktree от вызывающего.** Решено: принимается, если чист, в нём
+    выбрана нужная ветка и HEAD равен базовому SHA; иначе `worktree_exists`
+    (раздел 4.2).
+11. **Сообщение коммита при `accept`.** Решено: ключ `--message` (поле
+    `message` в `--input`), по умолчанию `agent-task <task_id> r<N>`
+    (раздел 4.6).
+12. **Переживёт ли worker конец фоновой команды Claude Code на Windows.**
+    Решено: отдельная живая проверка — пункт 23 раздела 14 (автотест этого не
+    покажет); запасной путь — запуск worker через планировщик задач Windows
+    (раздел 5).
 
 ## Приложение А. Codex
 
@@ -661,16 +750,17 @@ worktree — `worktree_busy`, ничего не удаляется. Push и сл
 | Версия | `--version` → `codex-cli 0.160.0` |
 | Передача задачи | stdin: аргумент `-`, runner подаёт байты `prompt.md` и закрывает stdin. Аргумент с промптом и stdin вместе не подавать: stdin тогда приклеивается блоком `<stdin>`. Предела длины нет |
 | Раунд 1 | `exec --json --sandbox <режим> -m <модель> -c model_reasoning_effort="<уровень>" --output-schema <схема> -o <r_dir>/last-message.txt -` |
-| Доработка | `exec --sandbox <режим> resume --json -m <модель> -c model_reasoning_effort="<уровень>" --output-schema <схема> -o <r_dir>/last-message.txt <session_id> -` |
+| Доработка | `exec --sandbox <режим> resume --json -m <модель> -c model_reasoning_effort="<уровень>" -c sandbox_mode="<режим>" --output-schema <схема> -o <r_dir>/last-message.txt <session_id> -` (`-c sandbox_mode` — до ответа на вопрос 1) |
 | Рабочий каталог | только cwd процесса: у `resume` нет `-C`, поэтому `-C` не используется и в раунде 1 |
 | Номер сессии | `thread_id` из первого события `thread.started` (UUID) |
 | Модель и усилие | `-m` и `-c model_reasoning_effort=…` при каждом запуске, включая доработку: иначе действуют значения из `~/.codex/config.toml` (на этой машине `model_reasoning_effort = "low"`) |
 | Фактическая модель | не известна (вопрос 3) |
 | Отчёт | `-o` пишет итоговое сообщение в файл; с `--output-schema` это JSON по схеме. `report.md` — текст файла, `report.json` — он же после проверки. `reportInstructions`: «итоговое сообщение — один JSON-объект по схеме, без текста вокруг» |
-| Исходы (предварительно, вопрос 2) | код 0 и `turn.completed` — `completed`; `turn.failed` или событие ошибки — `failed`, `turn_failed` с текстом; код не 0 — `failed`, `cli_error` с хвостом stderr; код 0 без `turn.completed` — `failed`, `no_result` |
+| Исходы (предварительно, вопрос 2) | код 0 и `turn.completed` — `completed`; `turn.failed` или событие ошибки — `failed`, `turn_failed` с текстом; код не 0 — `failed`, `cli_error` с хвостом stderr; код 0 без `turn.completed` — `failed`, `no_result`. Коды остановки сигналом не известны: `terminated` модуль не выдаёт |
 | Расход | поле `usage` события `turn.completed`; доли контекста нет |
 | Вход в аккаунт | `codex login` (браузер), `--device-auth`, `--with-api-key` (ключ из stdin); `codex login status` — в `doctor`. Учётные данные в `CODEX_HOME` (по умолчанию `~/.codex`), общие с обычным Codex пользователя; отдельное хранилище не нужно |
 | Песочница | `--sandbox workspace-write` по умолчанию (`agents.codex.sandbox`, допустим `read-only`). `danger-full-access` и `--dangerously-bypass-approvals-and-sandbox` запрещены. У `exec` нет ключа `-a`: вопросов на одобрение не бывает |
+| Конфиг пользователя | `~/.codex/config.toml` не отключается: MCP-серверы и вход — выбор пользователя. Модель, усилие и песочница передаются явно при каждом запуске, поэтому значения конфига на них не влияют. `agents.codex.ignore_user_config: true` (по умолчанию `false`) добавляет `--ignore-user-config` |
 | Запрещено | `--last` (чужая сессия при параллельных задачах), `--ephemeral` (нечего продолжать), `--worktree` (worktree ведёт runner), `--skip-git-repo-check` |
 | Окружение | общие правила; `CODEX_HOME` наследуется |
 | Не поддерживает | `--disallow` → `unsupported_option` |
@@ -688,16 +778,17 @@ worktree — `worktree_busy`, ничего не удаляется. Push и сл
 | Скрипт CLI | `ZCODE_CLI_PATH`; затем обёртка `zcode` в PATH; затем `%LOCALAPPDATA%\Programs\ZCode\resources\glm\zcode.cjs` |
 | Версия | `--version` → `0.18.3` |
 | Передача задачи | stdin закрыт: CLI его не читает. Текст — значением `--prompt`, если `prompt.md` не длиннее `max_inline_prompt_chars` (30 000; 32 500 проходят, 33 000 дают `ENAMETOOLONG`). Длиннее — `--prompt` со служебным текстом (первая строка промпта и «задача во вложенном файле») и `--attach <r_dir>/prompt.md` |
-| Раунд 1 | `-p <текст> [--attach <файл>] --cwd <worktree> --output-format stream-json --mode yolo [--disallowed-tools "<список>"]` |
+| Раунд 1 | `-p <текст> [--attach <файл>] --cwd <worktree> --output-format stream-json --mode yolo --agent-always-background off [--disallowed-tools "<список>"]`. `off` — чтобы раунд не кончался раньше фоновых подагентов (вопрос 7, проверка в живом прогоне) |
 | Доработка | то же и `--resume <session_id>`. `-c`/`--continue` не использовать: берёт последнюю сессию каталога |
 | Номер сессии | `sessionId` (`sess_…`) из первого события `session.titleUpdated`; он же в `result` |
 | Модель и усилие | ключа `--model` нет. Только при создании сессии (раунд 1, `--new-session`): копия personal-конфига `~/.zcode/v2/provider_config.json` с `config.defaultModelSelection = {providerId, modelId, options: {reasoningLevel}}` в `r_dir` (права `0o600`, удаляется в `finally`), переменные `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` на копию и `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE` — обе или ни одной. Встроенный конфиг — из окружения, иначе файл с наибольшим `revision` среди `~/.zcode/v2/runtime/provider/<платформа>/<версия>/endpoint-*/zcode-builtin.json`. Без `reasoningLevel` выбор не применяется. Продолженная сессия хранит модель сама |
 | Фактическая модель | `providerId`, `modelId` в первых событиях; не та — остановка, `model_mismatch` |
 | Отчёт | `response` события `result` → `report.md`; последний блок кода с пометкой `json` → `report.json`. `reportInstructions`: «в конце — ровно один блок кода `json` по схеме» |
-| Исходы | код 0 и `result` с `resultType=success` — `completed`; код 0 и другой `resultType` (`cancelled`, `error_max_turns`, `error_max_budget`, `error_during_execution`, `error_max_tool_calls`) или нет `result` — `failed` с этим `resultType` или `no_result`; код 1 — `failed`, `cli_error` с текстом `Error: …` из stderr. Строки stderr вроде `ZCode Built-in updated …` ошибкой не считать |
+| Исходы | код 0 и `result` с `resultType=success` — `completed`; код 0 и другой `resultType` (`cancelled`, `error_max_turns`, `error_max_budget`, `error_during_execution`, `error_max_tool_calls`) или нет `result` — `failed` с этим `resultType` или `no_result`; код 1 — `failed`, `cli_error` с текстом `Error: …` из stderr. Строки stderr вроде `ZCode Built-in updated …` ошибкой не считать; коды 129, 130, 143 (SIGHUP, SIGINT, SIGTERM) — `terminated` |
 | Расход | `result.usage` (`inputTokens`, `outputTokens`, `cacheReadTokens`); доля контекста — `projection.contextUsed / contextWindow` |
 | Вход в аккаунт | своё хранилище CLI, отдельно от приложения: `ZCODE_CREDENTIALS_FILE` и `ZCODE_CREDENTIAL_SECRET_FILE` (по умолчанию `~/.zcode/cli/credentials.json` и `~/.zcode/cli/credential.secret`, как в `zcli`) — только дочернему процессу, при каждом запуске, никогда глобально. Вход один раз: `tools/zcli/zcli.cmd login zai`. `doctor` проверяет, что оба файла есть |
 | Песочница | нет. `--mode yolo` (для `-p` и так по умолчанию; другие режимы в headless дают отказы вместо вопросов). `--disallow` → `--disallowed-tools`. `AskUserQuestion` CLI отклоняет сам |
+| Надзор | песочницы нет, поэтому модуль по событиям копит в `warnings`: `permission_denied` — `permission.resolved` с `decision: deny` (инструмент, причина); `write_outside_worktree` — `tool.updated` инструмента записи с путём вне worktree (путь). Состав полей `tool.updated` уточнить по `events.jsonl` живого прогона (CEA-7). Запись командой оболочки так не видна: это надзор, а не защита |
 | Окружение | кроме общего — удалить `ZCODE_*`, `ZAI_*` (кроме `env_keep`), затем задать переменные входа и конфигов |
 | Особое | промпт не начинается с `/`: `/help`, `/skill`, `/login`, `/logout` перехватываются CLI |
 | `doctor` | `--version`, файлы входа, personal- и встроенный конфиг; `zcode doctor` — без модели |
