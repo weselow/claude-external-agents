@@ -5,11 +5,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import * as codex from '../adapters/codex.mjs';
+import { isAlive } from '../lib/proc.mjs';
 import { loadModels, resolveModel } from '../lib/agents.mjs';
 import { mergeConfig, readJsonFile } from '../lib/config.mjs';
 import { openStore } from '../lib/store.mjs';
 import { NASTY, NASTY_NORMALIZED, REPORT } from './fixtures.mjs';
-import { git, pluginCopy, repoRoot, runCli, tmpDir, tmpRepo } from './helpers.mjs';
+import { git, pluginCopy, repoRoot, runCli, tmpDir, tmpRepo, until } from './helpers.mjs';
 
 const FAKE_CODEX = path.join(repoRoot, 'runner', 'test', 'fake-codex.mjs');
 const SCHEMA = path.join(repoRoot, 'templates', 'report.schema.json');
@@ -18,7 +19,7 @@ const SHIPPED_MODELS = loadModels(path.join(repoRoot, 'config', 'models.json'));
 const THREAD = '0199a213-81c0-7800-8aa1-bbab2a035a53';
 const MODEL = 'gpt-6.2-sol';
 const FORBIDDEN = ['--last', '--ephemeral', '--worktree', '--skip-git-repo-check', '--dangerously-bypass-approvals-and-sandbox',
-  'danger-full-access', '-a', '--ask-for-approval', '-C', '--cd'];
+  'danger-full-access', '--approve-for-me', '--dangerously-bypass-hook-trust', '-a', '--ask-for-approval', '-C', '--cd'];
 
 // Events as codex exec --json prints them (appendix А; field sets are preliminary, question 2).
 const ev = {
@@ -111,6 +112,30 @@ test('codex doctor: not logged in, a forbidden sandbox, a missing CLI — failed
   assert.equal(none.login.ok, false);
 });
 
+// A hung service call (--version, login status) must end with its whole tree: codex.js leaves codex.exe behind.
+async function hangs(t, on) {
+  const pid_file = path.join(tmpDir(t), 'grandchild.pid');
+  const env = { CODEX_CLI_PATH: FAKE_CODEX, CODEX_PROBE_TIMEOUT_MS: '1500', AGENT_FAKE_SCENARIO: withScenario(t, { hang: { on, pid_file } }) };
+  const started = Date.now();
+  const result = on === 'version' ? codex.resolveCli({ env }) : codex.doctor({ env });
+  assert.ok(Date.now() - started < 15_000, 'the limit ends the call');
+  assert.ok(fs.existsSync(pid_file), 'the fake CLI started its child');
+  const grandchild = Number(fs.readFileSync(pid_file, 'utf8'));
+  t.after(() => { try { process.kill(grandchild, 'SIGKILL'); } catch { /* already gone */ } });
+  assert.ok(await until(() => !isAlive(grandchild), 5000), 'the grandchild is gone too');
+  return result;
+}
+
+test('codex resolveCli: a hung --version ends at the limit with its whole tree; the version is unknown', async t => {
+  assert.equal((await hangs(t, 'version')).version, null);
+});
+
+test('codex doctor: a hung login status ends at the limit with its whole tree; the check fails', async t => {
+  const login = (await hangs(t, 'login')).find(c => c.name === 'login');
+  assert.equal(login.ok, false);
+  assert.match(login.detail, /no answer within 1500 ms/);
+});
+
 test('codex doctor: an API-key login shows no part of the key', t => {
   const env = { CODEX_CLI_PATH: FAKE_CODEX, AGENT_FAKE_SCENARIO: withScenario(t, { login: { text: 'Logged in using an API key - sk-proj-***ABCDE', exit: 0 } }) };
   const login = codex.doctor({ settings: {}, env }).find(c => c.name === 'login');
@@ -173,6 +198,15 @@ test('codex prepareLaunch: danger-full-access and unknown sandboxes are refused;
       for (const key of FORBIDDEN) assert.equal(args.includes(key), false, `${kind}: ${key}`);
     }
   }
+});
+
+test('codex checkArgs: every forbidden key is refused, including the approval and hook-trust bypasses of codex 0.160.0', () => {
+  const refused = ['--last', '--ephemeral', '--worktree', '--skip-git-repo-check', '--dangerously-bypass-approvals-and-sandbox',
+    'danger-full-access', '--approve-for-me', '--dangerously-bypass-hook-trust'];
+  for (const key of refused) {
+    assert.throws(() => codex.checkArgs(['exec', key, '-']), e => e.message.includes(key), key);
+  }
+  assert.doesNotThrow(() => codex.checkArgs(['exec', '--json', '--sandbox', 'workspace-write', '-']));
 });
 
 test('codex prepareLaunch: a session id that would read as a key, or none at all, is refused', t => {

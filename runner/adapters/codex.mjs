@@ -2,10 +2,10 @@
 // codex-cli 0.160.0; the fields of --json events, the exit codes and the reported model are open until the
 // live run (section 15, questions 1-5), so outcomes follow the preliminary table of appendix А.
 // Types: runner/adapters/interface.mjs.
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { limitedSpawn } from '../lib/run-limited.mjs';
 
 // The strict report schema of section 6, passed to --output-schema.
 const SCHEMA = fileURLToPath(new URL('../../templates/report.schema.json', import.meta.url));
@@ -14,9 +14,10 @@ const SANDBOXES = Object.freeze(['workspace-write', 'read-only']);
 const DEFAULT_SANDBOX = 'workspace-write';
 // Never on a codex command line (appendix А, "Запрещено" and "Песочница").
 const FORBIDDEN = Object.freeze(['--last', '--ephemeral', '--worktree', '--skip-git-repo-check',
-  '--dangerously-bypass-approvals-and-sandbox', 'danger-full-access']);
+  '--dangerously-bypass-approvals-and-sandbox', '--approve-for-me', '--dangerously-bypass-hook-trust', 'danger-full-access']);
 const NPM_SCRIPT = Object.freeze(['node_modules', '@openai', 'codex', 'bin', 'codex.js']);
 // codex.js starts codex.exe; a cold start on Windows takes seconds, a hung one must not hold doctor or a round.
+// CODEX_PROBE_TIMEOUT_MS in the agent environment overrides the limit (the tests use it).
 const PROBE_TIMEOUT_MS = 30_000;
 const STDERR_TAIL = 2000;
 
@@ -73,10 +74,17 @@ function locate(env) {
     + 'install it (npm i -g @openai/codex) or set CODEX_CLI_PATH to its bin\\codex.js');
 }
 
-/** Runs the CLI with arguments; {ok, text}: exit 0 and the first output line, or why not. */
+function probeLimit(env) {
+  const ms = Number(envValue(env, 'CODEX_PROBE_TIMEOUT_MS'));
+  return Number.isFinite(ms) && ms > 0 ? ms : PROBE_TIMEOUT_MS;
+}
+
+/** Runs the CLI with arguments; {ok, text}: exit 0 and the first output line, or why not. A hung call is stopped with its whole tree. */
 function probe(script, args, env) {
-  const r = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env, windowsHide: true, timeout: PROBE_TIMEOUT_MS });
-  if (r.error) return { ok: false, text: r.error.message };
+  const limit_ms = probeLimit(env);
+  const r = limitedSpawn(script, args, { env, limit_ms });
+  if (r.timed_out) return { ok: false, text: `no answer within ${limit_ms} ms, stopped` };
+  if (r.error) return { ok: false, text: r.error };
   const text = `${r.stdout}\n${r.stderr}`.split(/\r?\n/).map(l => l.trim()).find(Boolean) ?? '';
   return { ok: r.status === 0, text: r.status === 0 ? text : `${text || 'no output'} (exit ${r.status ?? r.signal})` };
 }
@@ -132,6 +140,12 @@ function sessionOf({ session_id }) {
   return session_id;
 }
 
+/** Throws when the command line holds a key that is never allowed. */
+export function checkArgs(args) {
+  const bad = args.filter(a => FORBIDDEN.includes(a));
+  if (bad.length) throw new Error(`codex: forbidden key on the command line: ${bad.join(', ')}`);
+}
+
 /** @param {import('./interface.mjs').LaunchContext} ctx @returns {import('./interface.mjs').LaunchPlan} */
 export function prepareLaunch(ctx) {
   const settings = ctx.settings ?? {};
@@ -145,8 +159,7 @@ export function prepareLaunch(ctx) {
   const args = ctx.kind === 'revise'
     ? ['exec', '--sandbox', sandbox, 'resume', '--json', ...model, '-c', `sandbox_mode="${sandbox}"`, ...output, sessionOf(ctx), '-']
     : ['exec', '--json', '--sandbox', sandbox, ...model, ...output, '-'];
-  const bad = args.filter(a => FORBIDDEN.includes(a));
-  if (bad.length) throw new Error(`codex: forbidden key on the command line: ${bad.join(', ')}`);
+  checkArgs(args);
   return { args, env: {}, stdin: 'prompt', cleanup: [] };
 }
 

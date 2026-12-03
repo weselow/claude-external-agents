@@ -6,6 +6,9 @@
 // Steps: {"print": <object|string>} a stdout line; {"stderr": <text>}; {"write": {"path", "content"}} a file
 // relative to cwd; {"sleep": <ms>}; {"last_message": <text>} the file after -o/--output-last-message, as
 // codex writes the final message there; {"exit": <code>} ends at once with that code.
+// "hang": {"on": "version"|"login", "pid_file"}: that service call starts a sleeping child (a grandchild of the
+// caller, as codex.exe is of codex.js), writes its pid to pid_file and never ends.
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -13,7 +16,12 @@ const argv = process.argv.slice(2);
 const file = process.env.AGENT_FAKE_SCENARIO;
 const scenario = file && fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
 
-if (argv[0] === '--version') {
+const serviceCall = argv[0] === '--version' ? 'version' : argv[0] === 'login' ? 'login' : null;
+if (serviceCall && scenario.hang?.on === serviceCall) {
+  const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore', windowsHide: true });
+  fs.writeFileSync(scenario.hang.pid_file, String(child.pid));
+  setTimeout(() => {}, 60000);
+} else if (argv[0] === '--version') {
   process.stdout.write('codex-cli 0.160.0\n');
 } else if (argv[0] === 'login' && argv[1] === 'status') {
   const login = scenario.login ?? { text: 'Logged in using ChatGPT', exit: 0 };

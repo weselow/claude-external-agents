@@ -10,6 +10,16 @@ export const entry = path.join(repoRoot, 'runner', 'agent-task.mjs');
 const testDir = path.join(repoRoot, 'runner', 'test');
 
 /** Creates a temp dir removed after the test. */
+/** Polls cond() until it is true or ms pass. */
+export async function until(cond, ms = 10_000, step = 100) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (await cond()) return true;
+    await new Promise(r => setTimeout(r, step));
+  }
+  return Boolean(await cond());
+}
+
 export function tmpDir(t, prefix = 'agent-task-test-') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
