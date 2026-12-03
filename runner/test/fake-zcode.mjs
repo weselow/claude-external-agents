@@ -19,16 +19,6 @@ const argv = process.argv.slice(2);
 const file = process.env.AGENT_FAKE_SCENARIO;
 const scenario = file && fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
 
-if (argv[0] === '--version' || argv[0] === '-v') {
-  if (scenario.hang?.on === 'version') setTimeout(() => {}, 60000);
-  else process.stdout.write('0.18.3\n');
-} else if (argv.includes('-p') || argv.includes('--prompt')) {
-  await runPrompt();
-} else {
-  process.stderr.write(`Error: fake-zcode: unexpected arguments ${JSON.stringify(argv)}\n`);
-  process.exitCode = 1;
-}
-
 function values(key) {
   const out = [];
   argv.forEach((a, i) => { if (a === key) out.push(argv[i + 1]); });
@@ -88,4 +78,14 @@ async function runPrompt() {
     else if ('exit' in step) { process.exitCode = step.exit; return; }
     else throw new Error('fake-zcode: unknown step ' + JSON.stringify(step));
   }
+}
+
+if (argv[0] === '--version' || argv[0] === '-v') {
+  if (scenario.hang?.on === 'version') setTimeout(() => {}, 60000);
+  else process.stdout.write('0.18.3\n');
+} else if (argv.includes('-p') || argv.includes('--prompt')) {
+  await runPrompt();
+} else {
+  process.stderr.write(`Error: fake-zcode: unexpected arguments ${JSON.stringify(argv)}\n`);
+  process.exitCode = 1;
 }

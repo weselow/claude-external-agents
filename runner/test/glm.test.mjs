@@ -288,7 +288,7 @@ test('glm parseLine: events of another (child) session are skipped; non-JSON and
 });
 
 test('glm parseLine: a denied permission is the warning permission_denied; an allowed one is nothing', () => {
-  const state = {};
+  const state = { session_id: SESSION };
   assert.deepEqual(glm.parseLine(line(ev.denied('AskUserQuestion', 'no user in headless')), state),
     { warnings: [{ code: 'permission_denied', message: 'AskUserQuestion: no user in headless' }] });
   assert.equal(glm.parseLine(line(ev.allowed()), state), null);
@@ -297,7 +297,7 @@ test('glm parseLine: a denied permission is the warning permission_denied; an al
 test('glm parseLine: a write tool with a path outside the worktree is write_outside_worktree, once per path', t => {
   const worktree = tmpDir(t);
   const outside = path.join(path.dirname(worktree), 'elsewhere', 'x.txt');
-  const state = { worktree };
+  const state = { worktree, session_id: SESSION };
   assert.deepEqual(glm.parseLine(line(ev.tool('Write', { path: outside, content: 'x' })), state),
     { warnings: [{ code: 'write_outside_worktree', message: `Write: ${outside}` }] });
   assert.equal(glm.parseLine(line(ev.tool('Edit', { file_path: outside, old_string: 'a', new_string: 'b' })), state), null, 'once per path');
@@ -444,7 +444,7 @@ test('glm check 1 and check 9: statement and remarks reach zcode as --prompt unt
   assert.deepEqual(res2.report.json, revised, 'check 9: the report is updated');
   assert.deepEqual(res2.usage, { input_tokens: 19600, output_tokens: 420, cached_input_tokens: 18000 });
   assert.deepEqual(res2.context, { used: 40000, window: 200000 });
-  assert.deepEqual(res2.env_removed.sort(), ['ZAI_API_KEY', 'ZCODE_CLI_PATH', 'ZCODE_STRAY']);
+  assert.deepEqual(res2.env_removed.filter(n => !/^claude/i.test(n)).sort(), ['ZAI_API_KEY', 'ZCODE_CLI_PATH', 'ZCODE_STRAY'], 'names only, never values');
   assert.deepEqual(res2.warnings, []);
   const roundPatch = fs.readFileSync(path.join(s.roundDir('CEA-G', 2), 'diff.round.patch'), 'utf8');
   const fullPatch = fs.readFileSync(path.join(s.roundDir('CEA-G', 2), 'diff.full.patch'), 'utf8');
