@@ -164,6 +164,10 @@ agent-task submit --agent codex|glm --base <ref> --statement <файл> --reques
  "base_ref": "origin/master", "base_sha": "…", "model": "…", "effort": "high", "session_id": null}
 ```
 
+  `replaced_failed` (`true` или `false`) есть в ответе всегда. Повтор
+  `request_id` задачи, которая не подготовилась, — `"round": null`,
+  `"status": "failed"`.
+
 **Ожидание (`--wait`).** Раунд всегда ведёт отдельный отсоединённый worker;
 `--wait` только ждёт его конца, опрашивая хранилище раз в 2 с (опрос делает
 код, а не модель). Поэтому раунд переживает гибель ожидающей команды вместе с
@@ -182,7 +186,17 @@ pid worker и CLI, время старта и последнего событи�
 | `wait` | раунд `queued` или `running` |
 | `review` | последний раунд `completed` |
 | `revise_or_abort` | последний раунд закончился иначе |
+| `abort` | задача `open`, раундов нет и с создания задачи прошло больше 120 с: `submit` прерван до раунда 1; `status` добавляет предупреждение `prepare_lost` |
 | `none` | задача `accepted`, `aborted` или `failed` |
+
+Ответ: `task` (поля как в `result`), `rounds` — строки раундов из хранилища,
+у каждой `event` (состояние доставки события или `null`) и `paths` (файлы
+раунда; ещё не записанный — `null`), и `next_action`. `--round` оставляет
+один раунд. Задача открыта, а раундов нет (`submit` ещё готовит раунд 1), —
+`wait`, пока не прошёл предел подготовки (120 с от `created_at`; в тестах —
+`AGENT_TASK_TEST_PREPARE_LIMIT_MS`). Позже это прерванный `submit`: `abort` и
+`prepare_lost` в `warnings` ответа (у `status` поле `warnings` есть всегда),
+а сверка (раздел 12) переводит такую задачу в `failed` с `reason=prepare`.
 
 ### 4.4 result
 
@@ -217,6 +231,14 @@ pid worker и CLI, время старта и последнего событи�
 Поле, которого модуль не знает, — `null`, а не пропуск. После `accept` и
 `abort` команда работает: артефакты остаются в каталоге состояния.
 
+Сверх примера: `task.base_ref`, `task.title`, `round.kind` и `round.message`
+(пояснение итога от модуля или runner). Счётчики — блок `usage`. Статус и поля
+раунда берутся из хранилища, остальное — из `result.json`. `--include patch`
+встраивает полный patch (база → снимок). Раунд без `result.json` (его закрыли
+`abort` или сверка без worker) собирается из хранилища и файлов diff, отчёт —
+`null`. С `--wait` код 5, если раунд закончился не в `completed`, даже когда
+он закончился до вызова.
+
 ### 4.5 revise
 
 ```
@@ -234,6 +256,9 @@ agent-task revise <task_id> --round <N> --request-id <id> --remarks <файл>
   `--new-session`.
 - Раунд без `session_id` (сессия не успела начаться) продолжается только с
   `--new-session`, иначе `bad_args` с подсказкой.
+- `--timeout` меняет предел задачи: он действует на этот раунд и на следующие.
+- Ошибка до запуска worker (копия замечаний в `r<N>/remarks.md`, `--reset`,
+  запуск) — раунд `failed` с `reason=prepare`, задача остаётся открытой.
 - Ответ — как у `submit`; с `--wait` — как у `result`.
 
 ### 4.6 accept
@@ -241,10 +266,12 @@ agent-task revise <task_id> --round <N> --request-id <id> --remarks <файл>
 `accept <task_id> [--round <N>] [--message <текст>] [--keep-worktree]` — по
 умолчанию последний раунд.
 
-- Предусловия: задача `open`, иначе `task_closed`; идёт раунд — `busy`; раунд
+- Предусловия: задача есть (нет её или нет базы состояния — `not_found`, база не
+  создаётся) и `open`, иначе `task_closed`; идёт раунд — `busy`; раунд
   `--round` не закончен — `not_finished`; снимок раунда лежит в
   `refs/agent-task/<task_id>/r<N>` (нет его или он не совпал со `snapshot_sha` раунда —
-  `not_found`).
+  `not_found`). Последний раунд отменён `abort`, который не дошёл до конца
+  (`worktree_busy`), — `task_closed`: принимать нечего, `abort` надо повторить.
 - Коммит для ветки: без `--message` — сам снимок (сообщение
   `agent-task <task_id> r<N>`); с `--message` (поле `message` в `--input`) —
   новый коммит `commit-tree` с деревом и родителем снимка и этим сообщением
@@ -275,7 +302,8 @@ agent-task revise <task_id> --round <N> --request-id <id> --remarks <файл>
 
 `abort <task_id> [--delete-branch]`:
 
-- Задача `open`, иначе `task_closed`. Идущий раунд останавливается (дерево
+- Задача есть (нет её или нет базы состояния — `not_found`, база не создаётся) и
+  `open`, иначе `task_closed`. Идущий раунд останавливается (дерево
   процессов), раунд — `cancelled` с `reason=abort`, снимком `…/aborted`,
   diff раунда и событием. Тот же снимок получает и ref раунда
   `refs/agent-task/<task_id>/r<N>`: повторный `abort` перезаписывает
@@ -592,6 +620,8 @@ agent-task revise <task_id> --round <N> --request-id <id> --remarks <файл>
 | Ошибка `spawn` | `failed`, `spawn` |
 | Ошибка `--setup` | `failed`, `setup` |
 | Worker пропал | `failed`, `lost_process` |
+| Раунд не подготовлен (`submit`, `revise` до запуска worker) | `failed`, `prepare` |
+| `submit` прерван до раунда 1 (задача `open`, раундов нет, старше 120 с) | раунда нет; задача `failed`, `prepare` — тот же `task_id` можно отправить заново (`replaced_failed`) |
 
 - **Сверка** при каждом вызове runner, для каждого раунда `queued` или
   `running`:
@@ -604,6 +634,32 @@ agent-task revise <task_id> --round <N> --request-id <id> --remarks <файл>
   - пропавший раунд: CLI ещё жив (pid и время создания совпали) — остановить
     его дерево. Затем снимок текущего состояния, `failed` с `lost_process`,
     `session_id` из `events.jsonl`, событие в очередь.
+- Тот же срок 120 с — для задачи `open` без раундов: `submit` умер после записи
+  задачи и до раунда 1. Сверка переводит её в `failed` с `reason=prepare` и
+  откатывает подготовку — удаляет то, что runner создал под своими именами:
+  worktree по пути по умолчанию, если он зарегистрирован и стоит на ветке задачи,
+  и ветку `<agent>/<task_id>`. Ветку и worktree, названные вызывающим
+  (`--branch`, `--worktree`), и готовый worktree вызывающего не трогает; имена,
+  которые дал вызывающий, задача хранит с самого начала (`options.requested`).
+  Перевод и откат идут под блокировкой репозитория. Сверка её не ждёт: занята —
+  задача откладывается до следующего вызова (`reconcile.prepare_lost_skipped`), чтобы
+  команды, особенно опрос `--wait`, не висели на сверке. Под блокировкой задача
+  перечитывается: перевод только если она всё ещё `open`, раундов нет и
+  `created_at` тот же (медленный `submit` мог открыть раунд 1, новый — заменить
+  задачу); иначе ничего не делается. Ошибка отката — предупреждение
+  `reconcile.prepare_rollback` в `runner.log` и stderr, задача всё равно
+  `failed`. Так повтор `submit` с тем же `task_id` проходит
+  (`replaced_failed`); до срока задача — `wait`.
+- Медленный `submit`, чью задачу сверка уже перевела в `failed` (а новый
+  `submit` того же `task_id` мог её заменить), работает только со своей
+  записью — той, где `request_id` его. Запись имён в задачу и открытие раунда 1
+  проверяют это в той же транзакции; запись не его или не `open` —
+  `task_closed`. Откат переводит в `failed`/`prepare` задачу и раунд 1 тоже
+  только на своей записи (раунд — только открытый им самим). Ветку и worktree
+  откат удаляет под блокировкой репозитория: запись своя — всё, что создал;
+  запись уже чужая — только то, чего новая запись не называет; имя, которое
+  новая запись ещё не записала или называет так же, остаётся, предупреждение
+  `submit.rollback_skipped` в `runner.log` и stderr.
 - Изменения, уже сделанные в worktree, не теряются: снимок берётся с текущего
   состояния, `revise` продолжает сессию.
 - Контекст сессии растёт с каждым раундом. Модуль сообщает занятую долю окна,
@@ -645,7 +701,16 @@ agent-task revise <task_id> --round <N> --request-id <id> --remarks <файл>
 только для тестов: известен runner лишь при `AGENT_TASK_TEST_ADAPTERS=1`, иначе
 `--agent fake` — `bad_args`, а `models list` и `doctor` его не показывают).
 Тесты сокращают сроки сверки переменными `AGENT_TASK_TEST_HEARTBEAT_MS` и
-`AGENT_TASK_TEST_LOST_AFTER_MS`; без них — 15 с и 120 с. Скрипт — `agents.fake.script`, промпт через stdin или
+`AGENT_TASK_TEST_LOST_AFTER_MS`, срок подготовки `submit` —
+`AGENT_TASK_TEST_PREPARE_LIMIT_MS`; без них — 15 с, 120 с и 120 с;
+`AGENT_TASK_TEST_KILL_AT=prepare.worktree` убивает `submit` сразу после создания
+worktree, до записи его имён в задачу (прерванный `submit` для проверки сверки);
+`AGENT_TASK_TEST_HOLD_AT=reconcile.prepare_lost` с `AGENT_TASK_TEST_HOLD_FILE=<файл>`
+останавливает сверку между чтением списка задач без раундов и блокировкой, а
+`AGENT_TASK_TEST_HOLD_AT=submit.prepared` — `submit` после создания ветки и
+worktree (блокировка отпущена), до записи их имён в задачу и раунда 1: команда
+пишет `<файл>.reached` и ждёт (до 30 с), пока тест не создаст `<файл>`; опрос `--wait` —
+`AGENT_TASK_TEST_POLL_MS`, без неё — 2 с. Скрипт — `agents.fake.script`, промпт через stdin или
 аргументом (`agents.fake.prompt`: `stdin` | `arg`).
 
 ## 14. Проверки первой версии

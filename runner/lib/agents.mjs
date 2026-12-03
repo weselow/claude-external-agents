@@ -13,18 +13,19 @@ const ADAPTERS = Object.freeze({
 // while the tests set AGENT_TASK_TEST_ADAPTERS=1, so --agent fake, models list and doctor leave it out.
 const TEST_ADAPTERS = Object.freeze({ fake: '../adapters/fake.mjs' });
 
-const registry = () => (process.env.AGENT_TASK_TEST_ADAPTERS === '1' ? { ...ADAPTERS, ...TEST_ADAPTERS } : ADAPTERS);
+// env: the runner's environment (ctx.env), as everywhere else; process.env only when a caller has no context.
+const registry = env => (env.AGENT_TASK_TEST_ADAPTERS === '1' ? { ...ADAPTERS, ...TEST_ADAPTERS } : ADAPTERS);
 
-export const agentNames = () => Object.keys(registry());
+export const agentNames = (env = process.env) => Object.keys(registry(env));
 
-export function assertAgent(name) {
-  if (!Object.hasOwn(registry(), name)) throw new RunnerError('bad_args', `unknown agent "${name}"; choose one of: ${agentNames().join(', ')}`);
+export function assertAgent(name, env = process.env) {
+  if (!Object.hasOwn(registry(env), name)) throw new RunnerError('bad_args', `unknown agent "${name}"; choose one of: ${agentNames(env).join(', ')}`);
 }
 
 /** Imports the module and checks it implements the interface (runner/adapters/interface.mjs). */
-export async function loadAdapter(name) {
-  assertAgent(name);
-  const mod = await import(new URL(registry()[name], import.meta.url));
+export async function loadAdapter(name, env = process.env) {
+  assertAgent(name, env);
+  const mod = await import(new URL(registry(env)[name], import.meta.url));
   const missing = Object.entries(ADAPTER_EXPORTS).filter(([key, type]) => typeof mod[key] !== type).map(([key]) => key);
   if (missing.length) throw new RunnerError('internal', `agent module ${name} lacks: ${missing.join(', ')}`);
   return mod;
