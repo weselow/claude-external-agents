@@ -389,6 +389,46 @@ test('R2: files left in cleanup.json of an earlier round are removed when the ne
   assert.equal(fs.existsSync(path.join(s.roundDir(2), 'fake-launch.tmp')), false);
 });
 
+test('R2: cleanup.json removes only paths inside the round directory; others stay and are reported in runner.log', t => {
+  const s = setup(t);
+  s.scenario([session('s1'), result(reportText())]);
+  s.worker(s.open());
+  const outside = path.join(s.dir, 'outside.tmp');
+  const sibling = path.join(s.roundDir(1), '..', 'r1-neighbour.tmp'); // leaves the round directory through ..
+  const inside = path.join(s.roundDir(1), 'inside.tmp');
+  for (const f of [outside, sibling, inside]) fs.writeFileSync(f, 'x');
+  fs.writeFileSync(path.join(s.roundDir(1), 'cleanup.json'), JSON.stringify([outside, sibling, s.roundDir(1), inside]));
+  s.scenario([session('s1'), result(reportText())]);
+  const r = s.worker(s.open('revise', { remarks: 'r' }));
+  assert.equal(r.json.status, 'completed', r.stdout + r.stderr);
+  assert.equal(fs.existsSync(inside), false, 'a path inside the round directory is removed');
+  assert.equal(fs.existsSync(outside), true, 'a path outside stays');
+  assert.equal(fs.existsSync(sibling), true, 'a path that leaves through .. stays');
+  assert.equal(fs.existsSync(s.roundDir(1)), true, 'the round directory itself stays');
+  const skipped = readLog(s, 2).filter(e => e.event === 'cleanup.outside_round');
+  assert.deepEqual(skipped.map(e => path.resolve(e.file)).sort(), [outside, sibling, s.roundDir(1)].map(f => path.resolve(f)).sort());
+  assert.equal(skipped[0].level, 'warn');
+});
+
+test('R2: a path outside the round directory is not removed on the way in from a lost round either', async t => {
+  const s = setup(t);
+  s.scenario([session('sess-o'), { sleep: 60_000 }]);
+  const n = s.open();
+  const workerPid = await startWorker(t, s, n);
+  assert.ok(await until(() => s.round(n).session_id === 'sess-o'), 'the CLI runs');
+  const { cli_pid, cli_started_at } = s.round(n);
+  t.after(() => killTree(cli_pid, cli_started_at));
+  const outside = path.join(s.dir, 'outside-lost.tmp');
+  fs.writeFileSync(outside, 'x');
+  fs.writeFileSync(path.join(s.roundDir(n), 'cleanup.json'), JSON.stringify([outside]));
+  process.kill(workerPid);
+  assert.ok(await until(() => !isAlive(workerPid), 5000));
+  runCli(['status', ID], { entry: s.plugin.entry, env: s.env });
+  assert.equal(s.round(n).reason, 'lost_process');
+  assert.equal(fs.existsSync(outside), true);
+  assert.ok(readLog(s, n).some(e => e.event === 'cleanup.outside_round'));
+});
+
 test('reconcile: a CLI that outlived its worker is stopped only if its creation time matches', async t => {
   const s = setup(t);
   const sleeper = path.join(s.dir, 'sleeper.mjs');

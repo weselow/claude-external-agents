@@ -163,6 +163,13 @@ test('codex prepareLaunch: revise — exec --sandbox … resume … <session_id>
   assert.equal(plan.stdin, 'prompt');
 });
 
+test('codex prepareLaunch: R2 — the files the module makes or lists stay in the round directory', t => {
+  const ctx = launchCtx(t);
+  const plan = codex.prepareLaunch(ctx);
+  const files = [...plan.cleanup, plan.args[plan.args.indexOf('-o') + 1]];
+  for (const f of files) assert.equal(path.relative(ctx.round_dir, f).startsWith('..'), false, f);
+});
+
 test('codex prepareLaunch: new_session starts a new session, as round 1', t => {
   const plan = codex.prepareLaunch(launchCtx(t, { kind: 'new_session', round: 3 }));
   assert.equal(plan.args[1], '--json');

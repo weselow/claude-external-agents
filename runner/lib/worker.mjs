@@ -151,10 +151,20 @@ function heartbeat(r) {
   catch (e) { r.log('warn', 'heartbeat.failed', { message: e.message }); }
 }
 
-/** Removes the files; true when all are gone. */
-function removeFiles(files, log) {
+/**
+ * True when the file lies strictly inside dir. path.relative compares without case on Windows and resolves "..",
+ * so a list written by hand (or damaged) cannot reach a file outside the round directory.
+ */
+function insideDir(dir, file) {
+  const rel = path.relative(path.resolve(dir), path.resolve(file));
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
+/** Removes the files inside dir; others stay and are reported. True when all that may be removed are gone. */
+function removeFiles(files, dir, log) {
   let all = true;
   for (const file of files) {
+    if (!insideDir(dir, file)) { log('warn', 'cleanup.outside_round', { file, dir }); continue; }
     try { fs.rmSync(file, { force: true, recursive: true }); } catch (e) { all = false; log('warn', 'cleanup.failed', { file, message: e.message }); }
   }
   return all;
@@ -166,7 +176,7 @@ function dropList(dir, log) {
 }
 
 function cleanup(r) {
-  if (removeFiles(r.cleanupFiles, r.log)) dropList(r.dir, r.log);
+  if (removeFiles(r.cleanupFiles, r.dir, r.log)) dropList(r.dir, r.log);
 }
 
 /** Written before the CLI starts; a failed write fails the round before the launch (finally still cleans up). */
@@ -182,7 +192,7 @@ function sweepCleanup(dir, log) {
     return;
   }
   const valid = Array.isArray(files) ? files.filter(f => typeof f === 'string' && path.isAbsolute(f)) : [];
-  const all = removeFiles(valid, log);
+  const all = removeFiles(valid, dir, log);
   log(all ? 'info' : 'warn', 'cleanup.swept', { dir, removed: valid.length, complete: all });
   if (all) dropList(dir, log);
 }
