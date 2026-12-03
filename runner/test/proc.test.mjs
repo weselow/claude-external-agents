@@ -3,17 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnDetached, processStartTime, isAlive, killTree } from '../lib/proc.mjs';
-import { tmpDir } from './helpers.mjs';
-
-/** Polls cond() until it is true or ms pass. */
-export async function until(cond, ms = 10_000, step = 100) {
-  const end = Date.now() + ms;
-  while (Date.now() < end) {
-    if (await cond()) return true;
-    await new Promise(r => setTimeout(r, step));
-  }
-  return Boolean(await cond());
-}
+import { tmpDir, until } from './helpers.mjs';
 
 // A script that starts a sleeping child (same process tree), writes its pid, then sleeps itself.
 function treeScript(dir) {

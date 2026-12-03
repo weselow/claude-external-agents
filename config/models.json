@@ -1,7 +1,26 @@
 {
   "codex": {
-    "default": null,
-    "models": []
+    "default": "gpt-6.2-sol",
+    "models": [
+      {
+        "id": "gpt-6.2-sol",
+        "title": "GPT-6.2-Sol",
+        "aliases": ["sol"],
+        "reasoning_levels": ["low", "medium", "high", "xhigh", "max", "ultra"],
+        "default_level": "high",
+        "enabled": true,
+        "verified": false
+      },
+      {
+        "id": "gpt-6-sol",
+        "title": "GPT-6-Sol",
+        "aliases": [],
+        "reasoning_levels": ["low", "medium", "high", "xhigh", "max", "ultra"],
+        "default_level": "high",
+        "enabled": true,
+        "verified": false
+      }
+    ]
   },
   "glm": {
     "default": "account:zai-individual-coding-plan/GLM-5.4",

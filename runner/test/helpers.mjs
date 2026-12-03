@@ -9,6 +9,16 @@ export const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)
 export const entry = path.join(repoRoot, 'runner', 'agent-task.mjs');
 const testDir = path.join(repoRoot, 'runner', 'test');
 
+/** Polls cond() until it is true or ms pass. */
+export async function until(cond, ms = 10_000, step = 100) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (await cond()) return true;
+    await new Promise(r => setTimeout(r, step));
+  }
+  return Boolean(await cond());
+}
+
 /** Creates a temp dir removed after the test. */
 export function tmpDir(t, prefix = 'agent-task-test-') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
