@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
+import { envValue, isFile, probeCli } from './common.mjs';
 
 // The strict report schema of section 6, passed to --output-schema.
 const SCHEMA = fileURLToPath(new URL('../../templates/report.schema.json', import.meta.url));
@@ -28,14 +28,6 @@ export const supports = Object.freeze({ disallow: false });
 export const reportInstructions = 'Итоговое сообщение — один JSON-объект по схеме, без текста вокруг.';
 
 // ---- the CLI script (appendix А, "Скрипт CLI") ----
-
-// Windows names variables case-insensitively ("Path"); a plain object from cfg.env does not.
-function envValue(env, name) {
-  const key = Object.keys(env).find(k => k.toUpperCase() === name);
-  return key === undefined ? undefined : env[key];
-}
-
-const isFile = file => { try { return fs.statSync(file).isFile(); } catch { return false; } };
 
 // npm's codex.cmd ends with a line that runs node "%dp0%\node_modules\@openai\codex\bin\codex.js" %*.
 function scriptOfCmd(cmd) {
@@ -75,21 +67,8 @@ function locate(env) {
     + 'install it (npm i -g @openai/codex) or set CODEX_CLI_PATH to its bin\\codex.js');
 }
 
-function probeLimit(env) {
-  const ms = Number(envValue(env, 'CODEX_PROBE_TIMEOUT_MS'));
-  return Number.isFinite(ms) && ms > 0 ? ms : PROBE_TIMEOUT_MS;
-}
-
 /** Runs the CLI with arguments; {ok, text}: exit 0 and the first output line, or why not. A hung call ends at the limit. */
-function probe(script, args, env) {
-  const limit_ms = probeLimit(env);
-  const r = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env, windowsHide: true, timeout: limit_ms });
-  if (r.error?.code === 'ETIMEDOUT') return { ok: false, text: `no answer within ${limit_ms} ms, stopped` };
-  if (r.error) return { ok: false, text: r.error.message };
-  r.stdout ??= ''; r.stderr ??= '';
-  const text = `${r.stdout}\n${r.stderr}`.split(/\r?\n/).map(l => l.trim()).find(Boolean) ?? '';
-  return { ok: r.status === 0, text: r.status === 0 ? text : `${text || 'no output'} (exit ${r.status ?? r.signal})` };
-}
+const probe = (script, args, env) => probeCli(script, args, env, { timeoutVar: 'CODEX_PROBE_TIMEOUT_MS', defaultMs: PROBE_TIMEOUT_MS });
 
 /** @param {import('./interface.mjs').AdapterConfig} cfg @returns {import('./interface.mjs').CliInfo} */
 export function resolveCli({ env = {} }) {

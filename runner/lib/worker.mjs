@@ -38,6 +38,10 @@ const CONTEXT_HIGH = 0.7;
 const SUMMARY_CHARS = 600;
 const VERIFY_TIMEOUT_DEFAULT = 900;
 const POSIX = process.platform !== 'win32';
+// The files of the module's prepareLaunch (glm: a copy of the provider config with keys) are listed here before the
+// CLI starts: a worker killed before its finally leaves them, reconciliation of the lost round or the next round of
+// the task removes them.
+const CLEANUP_LIST = 'cleanup.json';
 // Statuses the runner itself decides over what the module said (section 12).
 const FORCED = {
   timeout: { status: 'timeout', reason: null },
@@ -115,6 +119,7 @@ export async function runRound(ctx, task_id, n) {
     return { task_id, round: n, status: start.round.status, skipped: true };
   }
   log('info', 'worker.start', { pid: process.pid });
+  for (let i = 1; i < n; i++) sweepCleanup(roundDir(ctx.stateRoot(), task_id, i), log);
   const r = newRun(ctx, task, start.round, dir, log);
   // The heartbeat goes on until the final status is written: snapshot and verify may take minutes,
   // and reconciliation must not take a live round for a lost one meanwhile.
@@ -146,10 +151,50 @@ function heartbeat(r) {
   catch (e) { r.log('warn', 'heartbeat.failed', { message: e.message }); }
 }
 
-function cleanup(r) {
-  for (const file of r.cleanupFiles) {
-    try { fs.rmSync(file, { force: true, recursive: true }); } catch (e) { r.log('warn', 'cleanup.failed', { file, message: e.message }); }
+/**
+ * True when the file lies strictly inside dir. path.relative compares without case on Windows and resolves "..",
+ * so a list written by hand (or damaged) cannot reach a file outside the round directory.
+ */
+function insideDir(dir, file) {
+  const rel = path.relative(path.resolve(dir), path.resolve(file));
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
+/** Removes the files inside dir; others stay and are reported. True when all that may be removed are gone. */
+function removeFiles(files, dir, log) {
+  let all = true;
+  for (const file of files) {
+    if (!insideDir(dir, file)) { log('warn', 'cleanup.outside_round', { file, dir }); continue; }
+    try { fs.rmSync(file, { force: true, recursive: true }); } catch (e) { all = false; log('warn', 'cleanup.failed', { file, message: e.message }); }
   }
+  return all;
+}
+
+// A list whose files could not all be removed stays for the next sweep.
+function dropList(dir, log) {
+  try { fs.rmSync(path.join(dir, CLEANUP_LIST), { force: true }); } catch (e) { log('warn', 'cleanup.failed', { file: CLEANUP_LIST, message: e.message }); }
+}
+
+function cleanup(r) {
+  if (removeFiles(r.cleanupFiles, r.dir, r.log)) dropList(r.dir, r.log);
+}
+
+/** Written before the CLI starts; a failed write fails the round before the launch (finally still cleans up). */
+function recordCleanup(r) {
+  if (r.cleanupFiles.length) writeAtomic(path.join(r.dir, CLEANUP_LIST), JSON.stringify(r.cleanupFiles));
+}
+
+/** Removes what the list of a round names, left by a worker that never reached its finally. */
+function sweepCleanup(dir, log) {
+  let files;
+  try { files = JSON.parse(fs.readFileSync(path.join(dir, CLEANUP_LIST), 'utf8')); } catch (e) {
+    if (e.code !== 'ENOENT') log('warn', 'cleanup.list_unreadable', { dir, message: e.message });
+    return;
+  }
+  const valid = Array.isArray(files) ? files.filter(f => typeof f === 'string' && path.isAbsolute(f)) : [];
+  const all = removeFiles(valid, dir, log);
+  log(all ? 'info' : 'warn', 'cleanup.swept', { dir, removed: valid.length, complete: all });
+  if (all) dropList(dir, log);
 }
 
 async function execute(r) {
@@ -177,6 +222,7 @@ async function execute(r) {
   const prompt = writePrompt(r);
   const plan = await r.adapter.prepareLaunch(launchContext(r, cfg, cli, env, prompt));
   r.cleanupFiles = plan.cleanup ?? [];
+  recordCleanup(r);
   await launch(r, cli, plan, { ...env, ...plan.env }, prompt);
 }
 
@@ -630,6 +676,7 @@ async function reconcileRound(ctx, store, row) {
   fs.mkdirSync(dir, { recursive: true });
   log('warn', 'reconcile.lost', { why, worker_pid: row.worker_pid, cli_pid: row.cli_pid });
   if (row.cli_pid) log('info', 'reconcile.cli_stop', { pid: row.cli_pid, killed: killTree(row.cli_pid, row.cli_started_at) });
+  sweepCleanup(dir, log);
   const r = newRun(ctx, task, row, dir, log);
   try { r.cfg = ctx.config(); } catch (e) { log('warn', 'reconcile.config_failed', { message: e.message }); }
   r.live.session_id = row.session_id ?? await sessionFromEvents(task.agent, ctx.env, dir, log);

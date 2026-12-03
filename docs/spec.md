@@ -385,7 +385,10 @@ agent-task revise <task_id> --round <N> --request-id <id> --remarks <файл>
     `report`, `diff`, `checks`, `usage`, `warnings`, `paths`, а также
     `event_id` и `env_removed`; из него `result` собирает ответ (раздел 4.4).
 11. Убирает временные файлы модуля (например, копию конфига провайдеров) — в
-    `finally`, при любом исходе.
+    `finally`, при любом исходе. Их список (`cleanup` из `prepareLaunch`) worker
+    записывает в `r<N>/cleanup.json` до запуска CLI; убитый worker до `finally`
+    не доходит — файлы по списку удаляет сверка пропавшего раунда (раздел 12)
+    или следующий раунд той же задачи при старте.
 
 Журнал runner — `r<N>/runner.log`, строки JSON `{ts, level, event, task_id, round, duration_ms, …}`
 на каждый запуск процесса и git-команду; у `accept` и `abort` —
@@ -632,8 +635,9 @@ agent-task revise <task_id> --round <N> --request-id <id> --remarks <файл>
     старше 120 с (worker не стартовал или команда упала до его запуска).
     Свежий `queued`, у которого worker ещё не отметился, — не пропажа;
   - пропавший раунд: CLI ещё жив (pid и время создания совпали) — остановить
-    его дерево. Затем снимок текущего состояния, `failed` с `lost_process`,
-    `session_id` из `events.jsonl`, событие в очередь.
+    его дерево. Затем удалить временные файлы модуля по `cleanup.json`, снимок
+    текущего состояния, `failed` с `lost_process`, `session_id` из
+    `events.jsonl`, событие в очередь.
 - Тот же срок 120 с — для задачи `open` без раундов: `submit` умер после записи
   задачи и до раунда 1. Сверка переводит её в `failed` с `reason=prepare` и
   откатывает подготовку — удаляет то, что runner создал под своими именами:
@@ -890,23 +894,24 @@ worktree (блокировка отпущена), до записи их имё�
 
 | Что | zcode |
 |---|---|
-| Скрипт CLI | `ZCODE_CLI_PATH`; затем обёртка `zcode` в PATH; затем `%LOCALAPPDATA%\Programs\ZCode\resources\glm\zcode.cjs` |
+| Скрипт CLI | `ZCODE_CLI_PATH`; затем обёртка `zcode.cmd` или `zcode` в PATH (путь к `zcode.cjs` в кавычках, `%ИМЯ%`, `$ИМЯ` и каталог обёртки раскрываются); затем `%LOCALAPPDATA%\Programs\ZCode\resources\glm\zcode.cjs` |
 | Версия | `--version` → `0.18.3` |
-| Передача задачи | stdin закрыт: CLI его не читает. Текст — значением `--prompt`, если `prompt.md` не длиннее `max_inline_prompt_chars` (30 000; 32 500 проходят, 33 000 дают `ENAMETOOLONG`). Длиннее — `--prompt` со служебным текстом (первая строка промпта и «задача во вложенном файле») и `--attach <r_dir>/prompt.md` |
+| Передача задачи | stdin закрыт: CLI его не читает. Текст — значением `--prompt`, если `prompt.md` не длиннее `max_inline_prompt_chars` (30 000; 32 500 проходят, 33 000 дают `ENAMETOOLONG`) и командная строка после экранирования, как её собирает Node для Windows (кавычка становится `\"`), не длиннее 32 766 знаков — правило Windows действует на всех системах. Иначе — `--prompt` со служебным текстом (первая строка промпта и «задача во вложенном файле») и `--attach <r_dir>/prompt.md` |
 | Раунд 1 | `-p <текст> [--attach <файл>] --cwd <worktree> --output-format stream-json --mode yolo --agent-always-background off [--disallowed-tools "<список>"]`. `off` — чтобы раунд не кончался раньше фоновых подагентов (вопрос 7, проверка в живом прогоне) |
 | Доработка | то же и `--resume <session_id>`. `-c`/`--continue` не использовать: берёт последнюю сессию каталога |
-| Номер сессии | `sessionId` (`sess_…`) из первого события `session.titleUpdated`; он же в `result` |
-| Модель и усилие | ключа `--model` нет. Только при создании сессии (раунд 1, `--new-session`): копия personal-конфига `~/.zcode/v2/provider_config.json` с `config.defaultModelSelection = {providerId, modelId, options: {reasoningLevel}}` в `r_dir` (права `0o600`, удаляется в `finally`), переменные `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` на копию и `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE` — обе или ни одной. Встроенный конфиг — из окружения, иначе файл с наибольшим `revision` среди `~/.zcode/v2/runtime/provider/<платформа>/<версия>/endpoint-*/zcode-builtin.json`. Без `reasoningLevel` выбор не применяется. Продолженная сессия хранит модель сама |
-| Фактическая модель | `providerId`, `modelId` в первых событиях; не та — остановка, `model_mismatch` |
+| Номер сессии | `sessionId` (`sess_…`) первого события — это `session.titleUpdated`; поле есть у каждого события и у `result`. События с другим `sessionId` — дочерние сессии подагентов, модуль их пропускает |
+| Модель и усилие | ключа `--model` нет. Только при создании сессии (раунд 1, `--new-session`): копия personal-конфига `~/.zcode/v2/provider_config.json` с `config.defaultModelSelection = {providerId, modelId, options: {reasoningLevel}}` в `r_dir` (`zcode-provider-config.json`, права `0o600`, удаляется в `finally`, после убитого worker — сверкой по `cleanup.json`), переменные `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` на копию и `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE` — обе или ни одной. Встроенный конфиг — из окружения (переменная доходит до модуля, только если она в `env_keep`), иначе файл с наибольшим `revision` среди `~/.zcode/v2/runtime/provider/<платформа>/<версия>/endpoint-*/zcode-builtin.json`. Без `reasoningLevel` выбор не применяется, поэтому модель без уровней усилия модуль не запускает. Продолженная сессия хранит модель сама |
+| Фактическая модель | `providerId`, `modelId` в `payload` первого сообщившего их события своей сессии (по коду CLI — событие запроса к модели); засчитывается первое, события подагентов (`childSessionId`) — нет. Тип события и не идёт ли раньше запрос другой модели (например, для заголовка) — проверка живого прогона (CEA-7). Не та — остановка, `model_mismatch` |
 | Отчёт | `response` события `result` → `report.md`; последний блок кода с пометкой `json` → `report.json`. `reportInstructions`: «в конце — ровно один блок кода `json` по схеме» |
-| Исходы | код 0 и `result` с `resultType=success` — `completed`; код 0 и другой `resultType` (`cancelled`, `error_max_turns`, `error_max_budget`, `error_during_execution`, `error_max_tool_calls`) или нет `result` — `failed` с этим `resultType` или `no_result`; код 1 — `failed`, `cli_error` с текстом `Error: …` из stderr. Строки stderr вроде `ZCode Built-in updated …` ошибкой не считать; коды 129, 130, 143 (SIGHUP, SIGINT, SIGTERM) — `terminated` |
+| Исходы | `resultType` — в `payload` события `turn.completed` (в `result` его нет), берётся последний. Код 0, есть `result` и `resultType=success` — `completed`; код 0 и другой `resultType` (`cancelled`, `error_max_turns`, `error_max_budget`, `error_during_execution`, `error_max_tool_calls`) — `failed` с этим `resultType`; код 0 без `result` или без `turn.completed` — `failed`, `no_result` (с текстом `turn.failed`, если было); код 1 и прочие — `failed`, `cli_error` с текстом `Error: …` из stderr. Строки stderr вроде `ZCode Built-in updated …` ошибкой не считать; коды 129, 130, 143 (SIGHUP, SIGINT, SIGTERM) — `terminated` |
 | Расход | `result.usage` (`inputTokens`, `outputTokens`, `cacheReadTokens`); доля контекста — `projection.contextUsed / contextWindow` |
-| Вход в аккаунт | своё хранилище CLI, отдельно от приложения: `ZCODE_CREDENTIALS_FILE` и `ZCODE_CREDENTIAL_SECRET_FILE` (по умолчанию `~/.zcode/cli/credentials.json` и `~/.zcode/cli/credential.secret`, как в `zcli`) — только дочернему процессу, при каждом запуске, никогда глобально. Вход один раз: `tools/zcli/zcli.cmd login zai`. `doctor` проверяет, что оба файла есть |
+| Вход в аккаунт | своё хранилище CLI, отдельно от приложения: `ZCODE_CREDENTIALS_FILE` и `ZCODE_CREDENTIAL_SECRET_FILE` (по умолчанию `~/.zcode/cli/credentials.json` и `~/.zcode/cli/credential.secret`, как в `zcli`; другие пути — `agents.glm.credentials_file` и `agents.glm.credential_secret_file`) — только дочернему процессу, при каждом запуске, никогда глобально. Вход один раз: `tools/zcli/zcli.cmd login zai`. `doctor` проверяет, что оба файла есть |
 | Песочница | нет. `--mode yolo` (для `-p` и так по умолчанию; другие режимы в headless дают отказы вместо вопросов). `--disallow` → `--disallowed-tools`. `AskUserQuestion` CLI отклоняет сам |
-| Надзор | песочницы нет, поэтому модуль по событиям копит в `warnings`: `permission_denied` — `permission.resolved` с `decision: deny` (инструмент, причина); `write_outside_worktree` — `tool.updated` инструмента записи с путём вне worktree (путь). Состав полей `tool.updated` уточнить по `events.jsonl` живого прогона (CEA-7). Запись командой оболочки так не видна: это надзор, а не защита |
+| Надзор | песочницы нет, поэтому модуль по событиям копит в `warnings`: `permission_denied` — `permission.resolved` с `decision: deny` (инструмент, причина); `write_outside_worktree` — `tool.updated` инструмента `Write` или `Edit` с путём (`input.path`, `input.file_path`) вне worktree, по разу на путь. Состав полей `tool.updated` уточнить по `events.jsonl` живого прогона (CEA-7). Запись командой оболочки так не видна: это надзор, а не защита |
 | Окружение | кроме общего — удалить `ZCODE_*`, `ZAI_*` (кроме `env_keep`), затем задать переменные входа и конфигов |
 | Особое | промпт не начинается с `/`: `/help`, `/skill`, `/login`, `/logout` перехватываются CLI |
 | `doctor` | `--version`, файлы входа, personal- и встроенный конфиг; `zcode doctor` — без модели |
+| Настройки `agents.glm` | `max_inline_prompt_chars` (30 000, целое больше 0), `credentials_file`, `credential_secret_file` (необязательны) |
 
 Риски zcode (недокументированные `--output-format` и переменные конфигов,
 непроверенные режимы, вход поверх общего файла приложения) — раздел «Риски и
