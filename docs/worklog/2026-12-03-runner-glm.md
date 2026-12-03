@@ -26,3 +26,16 @@ runner удаляет её в finally) и переменные `ZCODE_PERSONAL_P
 Не тронуто: живой запуск модели (CEA-7). После него сверить тип события с моделью и не приходит ли раньше запрос
 другой модели (заголовок сессии — тогда ложный `model_mismatch`), поля `tool.updated` и `permission.resolved`,
 что раунд не кончается раньше подагентов при `--agent-always-background off`.
+
+## Правки после проверки (R1, R2, R4, R7 из CEA-11)
+
+- R1: `--attach` выбирается не только по `max_inline_prompt_chars`, но и по длине командной строки после экранирования,
+  как её собирает libuv для Windows (`windowsCommandLineLength` в `runner/adapters/common.mjs`, предел 32 766).
+  Формула сверена с настоящим запуском: ровно предел стартует, на знак больше — `ENAMETOOLONG`. Правило Windows
+  действует на всех системах, чтобы выбор не зависел от машины.
+- R2: worker пишет пути `cleanup` из `prepareLaunch` в `r<N>/cleanup.json` до запуска CLI; сверка пропавшего раунда
+  и старт следующего раунда задачи удаляют файлы по списку. Список, который не удалось убрать целиком, остаётся до
+  следующей попытки. При поломке смотреть первым: `cleanup.swept` и `cleanup.failed` в `runner.log` раунда.
+- R4: `envValue`, `isFile`, `probeCli` — в `runner/adapters/common.mjs`, codex и glm берут оттуда.
+- R7: описание `failLostPrepare` в `store.mjs` стоит над своим методом.
+- Не тронуто: R3 (смена модели посреди раунда) и R5 — в CEA-7.

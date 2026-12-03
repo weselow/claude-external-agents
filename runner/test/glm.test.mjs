@@ -9,6 +9,7 @@ import * as glm from '../adapters/glm.mjs';
 import { windowsCommandLineLength, WINDOWS_COMMAND_LINE_MAX } from '../adapters/common.mjs';
 import { loadModels, resolveModel } from '../lib/agents.mjs';
 import { mergeConfig, readJsonFile } from '../lib/config.mjs';
+import { isAlive, killTree } from '../lib/proc.mjs';
 import { openStore } from '../lib/store.mjs';
 import { NASTY, NASTY_NORMALIZED, REPORT } from './fixtures.mjs';
 import { cleanEnv, git, pluginCopy, repoRoot, runCli, tmpDir, tmpRepo } from './helpers.mjs';
@@ -381,6 +382,10 @@ function setup(t, { config = DEFAULTS } = {}) {
   const files = id => ({ scenario: path.join(dir, `${id}-scenario.json`), record: path.join(dir, `${id}-record.jsonl`), sessions: path.join(dir, 'sessions.json') });
   return {
     repo, store, z, taskDir,
+    /** The worker of round n as a separate process that the test may kill; output ignored. */
+    workerProcess: (id, n) => spawn(process.execPath, [plugin.entry, 'worker', '--task', id, '--round', String(n)],
+      { env: cleanEnv({ ...env, AGENT_FAKE_SCENARIO: files(id).scenario }), windowsHide: true, stdio: 'ignore' }),
+    statusOf: id => runCli(['status', id], { entry: plugin.entry, env }),
     addTask(id, { model = MODEL, effort = 'high', worktree = repo, statement = NASTY, options = {} } = {}) {
       store.createTask({ task_id: id, request_id: `req-${id}`, agent: 'glm', repo, base_ref: 'master', base_sha: git(repo, 'rev-parse', 'HEAD'),
         branch: git(worktree, 'rev-parse', '--abbrev-ref', 'HEAD'), worktree, model, effort, title: 'Задача для GLM', timeout_sec: 60, max_rounds: 5,
@@ -484,6 +489,32 @@ test('glm check 2: a statement longer than max_inline_prompt_chars reaches zcode
   assert.equal(rec.attachments[0].content, prompt, 'the attached file is the whole prompt');
   assert.ok(rec.argv[1].startsWith(prompt.split('\n')[0]), 'the short --prompt starts with the first line of the prompt');
   assert.ok(rec.argv[1].length < 1000);
+});
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function until(cond, ms = 15_000) {
+  for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) if (await cond()) return true;
+  return Boolean(await cond());
+}
+
+test('glm R2: the provider config copy does not outlive a killed worker — reconciliation removes it', async t => {
+  const s = setup(t);
+  s.addTask('CEA-K');
+  s.scenario('CEA-K', [ev.title(), ev.model(), { sleep: 60_000 }]);
+  const n = s.open('CEA-K');
+  const worker = s.workerProcess('CEA-K', n);
+  t.after(() => killTree(worker.pid));
+  assert.ok(await until(() => Boolean(s.store.getRound('CEA-K', n).session_id)), 'zcode runs');
+  const { cli_pid, cli_started_at } = s.store.getRound('CEA-K', n);
+  t.after(() => killTree(cli_pid, cli_started_at));
+  const copy = path.join(s.roundDir('CEA-K', n), 'zcode-provider-config.json');
+  assert.ok(fs.existsSync(copy), 'the copy with the provider keys is there while zcode runs');
+  worker.kill();
+  assert.ok(await until(() => !isAlive(worker.pid), 5000));
+
+  s.statusOf('CEA-K');
+  assert.equal(s.store.getRound('CEA-K', n).reason, 'lost_process');
+  assert.equal(fs.existsSync(copy), false, 'the copy is removed by reconciliation');
 });
 
 test('glm check 11: two parallel tasks in one repository with different models — own worktrees, sessions, actual models', async t => {

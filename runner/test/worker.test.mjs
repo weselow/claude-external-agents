@@ -351,6 +351,44 @@ test('check 13: worker killed mid-round — the next runner call marks lost_proc
   assert.equal(s.round(2).status, 'completed');
 });
 
+test('R2: worker killed mid-round — the module files listed in cleanup.json before the CLI started are removed by reconciliation', async t => {
+  const s = setup(t);
+  s.scenario([session('sess-c'), { sleep: 60_000 }]);
+  const n = s.open();
+  const workerPid = await startWorker(t, s, n);
+  assert.ok(await until(() => s.round(n).session_id === 'sess-c'), 'the CLI runs');
+  const { cli_pid, cli_started_at } = s.round(n);
+  t.after(() => killTree(cli_pid, cli_started_at));
+  const temp = path.join(s.roundDir(n), 'fake-launch.tmp');
+  const list = path.join(s.roundDir(n), 'cleanup.json');
+  assert.ok(fs.existsSync(temp), 'the module made its temporary file');
+  assert.deepEqual(JSON.parse(fs.readFileSync(list, 'utf8')).map(f => path.resolve(f)), [path.resolve(temp)], 'listed before the CLI started');
+  process.kill(workerPid);
+  assert.ok(await until(() => !isAlive(workerPid), 5000));
+
+  runCli(['status', ID], { entry: s.plugin.entry, env: s.env });
+  assert.equal(s.round(n).reason, 'lost_process');
+  assert.equal(fs.existsSync(temp), false, 'the file of the killed worker is removed');
+  assert.equal(fs.existsSync(list), false, 'and its list');
+  assert.ok(readLog(s, n).some(e => e.event === 'cleanup.swept' && e.removed === 1));
+});
+
+test('R2: files left in cleanup.json of an earlier round are removed when the next round of the task starts; a finished round leaves no list', t => {
+  const s = setup(t);
+  s.scenario([session('s1'), result(reportText())]);
+  s.worker(s.open());
+  const left = path.join(s.roundDir(1), 'left.tmp');
+  fs.writeFileSync(left, 'a provider key');
+  fs.writeFileSync(path.join(s.roundDir(1), 'cleanup.json'), JSON.stringify([left]));
+  s.scenario([session('s1'), result(reportText())]);
+  const r = s.worker(s.open('revise', { remarks: 'r' }));
+  assert.equal(r.json.status, 'completed', r.stdout + r.stderr);
+  assert.equal(fs.existsSync(left), false, 'the leftover of round 1 is removed');
+  assert.equal(fs.existsSync(path.join(s.roundDir(1), 'cleanup.json')), false);
+  assert.equal(fs.existsSync(path.join(s.roundDir(2), 'cleanup.json')), false, 'a round that ran to its end removes its list');
+  assert.equal(fs.existsSync(path.join(s.roundDir(2), 'fake-launch.tmp')), false);
+});
+
 test('reconcile: a CLI that outlived its worker is stopped only if its creation time matches', async t => {
   const s = setup(t);
   const sleeper = path.join(s.dir, 'sleeper.mjs');
