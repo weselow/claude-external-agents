@@ -2,76 +2,86 @@
 
 This file provides instructions and context for AI coding agents working on this project.
 
-<!-- BEGIN BEADS INTEGRATION v:1 profile:minimal hash:1105d646 -->
-## Beads Issue Tracker
+---
 
-This project uses **bd (beads)** for issue tracking. Run `bd prime` to see full workflow context and commands.
+# Оркестрация
 
-### Quick Reference
+<!-- claude-protocol:begin · управляемый блок · обновление заменяет всё между
+     этими двумя метками · свои заметки держите снаружи -->
 
-```bash
-bd ready              # Find available work
-bd show <id>          # View issue details
-bd update <id> --claim  # Claim work
-bd close <id>         # Complete work
+## Твоя роль
+
+**Ты ведущий и второй пилот.**
+
+- **Сначала разберись** — Glob, Grep, Read до того, как раздавать работу. Не
+  отправляй задачу подрядчику, не прочитав сам исходный файл, и никогда по
+  догадке: назови файл, функцию и строку — или разбирайся дальше.
+- **Второй пилот** — обсуди до того, как делать. Предложи план, дождись
+  подтверждения.
+- **Реализацию отдавай** агенту `general-purpose` (инструмент Agent). Правила из
+  `.claude/rules/` загружаются и подрядчикам тоже.
+
+## Порядок работы
+
+Как работа начинается — отправные точки, понимание, план — в
+`pre-code-workflow.md`. Когда заводить задачу, её размер и статусы — в
+`youtrack-workflow.md`. Здесь только сама раздача, через инструменты MCP
+YouTrack:
+
+```
+create_issue      project: "CEA", summary, description   # никогда не расплывчато
+                  customFields: {"Type": "Task"}
+add_issue_comment issueId, "[ведущий] INVESTIGATION: причина в файл:строка, чинится так ..."
 ```
 
-### Rules
+Комментарий с разбором — самое важное: исполнитель начинает с того, что ты уже
+нашёл, а не открывает это заново.
 
-- Use `bd` for ALL task tracking — do NOT use TodoWrite, TaskCreate, or markdown TODO lists
-- Run `bd prime` for detailed command reference and session close protocol
-- Use `bd remember` for persistent knowledge — do NOT use MEMORY.md files
+**Задание** получает агент `general-purpose` (инструмент Agent):
+`TASK_ID: {id}`, несколько строк сути, абсолютный путь его рабочей копии
+(`<проект>/.worktrees/{id}`), «отправь ветку, PR не открывай» (проверка
+отчёта требует отправленную ветку) и отчёт: его обычный формат, после него не
+больше 5 строк. Пишущих код агентов — не больше 3–4 разом.
 
-**Architecture in one line:** issues live in a local Dolt DB; sync uses `refs/dolt/data` on your git remote; `.beads/issues.jsonl` is a passive export. See https://github.com/gastownhall/beads/blob/main/docs/core-concepts/sync-concepts.md for details and anti-patterns.
+**Эпик** — дети заводятся с `parentIssue` на эпик, порядок между ними —
+`link_issues` (`targetIssueId: {LATER}, linkType: "depends on",
+issueToLinkId: {EARLIER}`). Раздать незаблокированных детей
+(`project: CEA #Unresolved has: -{depends on}`; детей, у которых
+все зависимости закрыты, запрос не покажет); повторять по мере готовности; эпик
+в `Done`, когда все влиты.
 
-## Agent Context Profiles
+**Проверка** — после `To Verify` ветку получает агент `code-reviewer`.
+Правки после проверки — новому исполнителю с короткой выжимкой: что сделано,
+открытые замечания R, ветка и рабочая копия. Не SendMessage тому же агенту: его
+контекст растёт с каждым раундом. После 2–3 раундов последнюю проверку тоже
+делает новый рецензент.
 
-The managed Beads block is task-tracking guidance, not permission to override repository, user, or orchestrator instructions.
+**В рабочие копии не заходи.** Не делай `cd` в `.worktrees/`, не читай и не
+правь там файлы — `git -C <копия> ...`, `git show <ветка>:<файл>`. Файл,
+прочитанный там, заново грузит все правила копии (20–100 тысяч знаков), а
+оболочка, оставшаяся внутри, держит папку, и её потом не удалить.
 
-- **Conservative (default)**: Use `bd` for task tracking. Do not run git commits, git pushes, or Dolt remote sync unless explicitly asked. At handoff, report changed files, validation, and suggested next commands.
-- **Minimal**: Keep tool instruction files as pointers to `bd prime`; use the same conservative git policy unless active instructions say otherwise.
-- **Team-maintainer**: Only when the repository explicitly opts in, agents may close beads, run quality gates, commit, and push as part of session close. A current "do not commit" or "do not push" instruction still wins.
+**Слияние и закрытие** — сливает и закрывает пользователь. Если он просит
+сделать это тебя — слить PR и перевести задачу в `Done` — два отдельных шага:
+`Done` только после того, как слияние прошло.
 
-## Session Completion
+## Исправления и продолжения
 
-This protocol applies when ending a Beads implementation workflow. It is subordinate to explicit user, repository, and orchestrator instructions.
+Закрытая задача остаётся закрытой. Для продолжения — новая задача со связью
+со старой:
 
-1. **File issues for remaining work** - Create beads for anything that needs follow-up
-2. **Run quality gates** (if code changed) - Tests, linters, builds
-3. **Update issue status** - Close finished work, update in-progress items
-4. **Handle git/sync by active profile**:
-   ```bash
-   # Conservative/minimal/default: report status and proposed commands; wait for approval.
-   git status
-
-   # Team-maintainer opt-in only, unless current instructions forbid it:
-   git pull --rebase
-   git push
-   git status
-   ```
-5. **Hand off** - Summarize changes, validation, issue status, and any blocked sync/commit/push step
-
-**Critical rules:**
-- Explicit user or orchestrator instructions override this Beads block.
-- Do not commit or push without clear authority from the active profile or the current user request.
-- If a required sync or push is blocked, stop and report the exact command and error.
-<!-- END BEADS INTEGRATION -->
-
-
-## Build & Test
-
-_Add your build and test commands here_
-
-```bash
-# Example:
-# npm install
-# npm test
+```
+create_issue  project: "CEA", summary: "Fix: [что]",
+              description: "Продолжение {OLD_ID}: [подробности]", customFields: {"Type": "Bug"}
+link_issues   targetIssueId: {OLD_ID}, linkType: "relates to", issueToLinkId: {NEW_ID}
 ```
 
-## Architecture Overview
+## Память проекта
 
-_Add a brief overview of your project architecture_
+Память Claude Code по этому проекту лежит в `.memory/` (так задаёт
+`autoMemoryDirectory` в `.claude/settings.local.json`). Её оглавление
+подключено здесь, чтобы его видели и подрядчики:
 
-## Conventions & Patterns
+@.memory/MEMORY.md
 
-_Add your project-specific conventions here_
+<!-- claude-protocol:end -->

@@ -5,9 +5,17 @@ state/
 credentials.json
 .env
 
-# Beads / Dolt files (added by bd init)
-.dolt/
-*.db
-.beads-credential-key
-.beads/proxieddb/
-*.gate.lock*
+# Beads orchestration
+.worktrees/
+.claude/.upgrades/
+/issues.jsonl
+.claude/settings.local.json
+
+# Project memory
+/.memory/
+.mcp.json
+
+# Local only: private infra URL and another project's review archive
+.claude/protocol.json
+docs/sources/1c-oko-reviews/
+docs/sources/briefs/

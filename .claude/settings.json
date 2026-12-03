@@ -2,17 +2,5 @@
   "enabledPlugins": {
     "claude-protocol@claude-protocol": true
   },
-  "hooks": {
-    "SessionStart": [
-      {
-        "hooks": [
-          {
-            "command": "bd prime --hook-json",
-            "type": "command"
-          }
-        ],
-        "matcher": ""
-      }
-    ]
-  }
+  "hooks": {}
 }

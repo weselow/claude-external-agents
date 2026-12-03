@@ -1,7 +1,0 @@
-{
-  "database": "dolt",
-  "backend": "dolt",
-  "dolt_mode": "embedded",
-  "dolt_database": "claude_external_agents",
-  "project_id": "d21285e6-aaf9-4191-885a-90e7ce79021c"
-}
