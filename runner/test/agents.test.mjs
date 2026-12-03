@@ -19,15 +19,35 @@ const MODELS = {
 };
 const code = c => e => e.code === c;
 
-test('registry: codex, glm and the test stand-in fake are known; an unknown agent is bad_args', async () => {
-  assert.deepEqual(agentNames().sort(), ['codex', 'fake', 'glm']);
+// The test stand-in "fake" is registered only while AGENT_TASK_TEST_ADAPTERS=1 (section 13).
+async function withTestAdapters(fn) {
+  const before = process.env.AGENT_TASK_TEST_ADAPTERS;
+  process.env.AGENT_TASK_TEST_ADAPTERS = '1';
+  try { return await fn(); } finally {
+    if (before === undefined) delete process.env.AGENT_TASK_TEST_ADAPTERS;
+    else process.env.AGENT_TASK_TEST_ADAPTERS = before;
+  }
+}
+
+test('registry: codex and glm are known; an unknown agent is bad_args', async () => {
+  delete process.env.AGENT_TASK_TEST_ADAPTERS;
+  assert.deepEqual(agentNames().sort(), ['codex', 'glm']);
   await assert.rejects(loadAdapter('nope'), code('bad_args'));
   await assert.rejects(loadAdapter('__proto__'), code('bad_args'));
 });
 
+test('registry: the test stand-in fake is hidden from users, known only with AGENT_TASK_TEST_ADAPTERS=1', async () => {
+  delete process.env.AGENT_TASK_TEST_ADAPTERS;
+  await assert.rejects(loadAdapter('fake'), code('bad_args'));
+  await withTestAdapters(async () => {
+    assert.deepEqual(agentNames().sort(), ['codex', 'fake', 'glm']);
+    assert.equal(typeof (await loadAdapter('fake')).parseLine, 'function');
+  });
+});
+
 for (const name of ['codex', 'glm', 'fake']) {
   test(`contract: adapters/${name}.mjs exports the module interface (section 13)`, async () => {
-    const mod = await loadAdapter(name);
+    const mod = await withTestAdapters(() => loadAdapter(name));
     for (const [key, type] of Object.entries(ADAPTER_EXPORTS)) assert.equal(typeof mod[key], type, key);
     assert.equal(typeof mod.supports.disallow, 'boolean');
   });

@@ -35,6 +35,7 @@ export function cleanEnv(extra = {}) {
   const env = { ...process.env };
   delete env.AGENT_TASK_CONFIG;
   delete env.AGENT_TASK_STATE_DIR;
+  delete env.AGENT_TASK_TEST_ADAPTERS;
   return { ...env, ...extra };
 }
 

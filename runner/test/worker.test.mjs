@@ -6,7 +6,6 @@ import { pathToFileURL } from 'node:url';
 import { mergeConfig, readJsonFile } from '../lib/config.mjs';
 import { isAlive, killTree, processStartTime, spawnDetached } from '../lib/proc.mjs';
 import { openStore } from '../lib/store.mjs';
-import * as gitLib from '../lib/git.mjs';
 import { NASTY, NASTY_NORMALIZED, REPORT } from './fixtures.mjs';
 import { cleanEnv, git, pluginCopy, repoRoot, runCli, tmpDir, tmpRepo } from './helpers.mjs';
 
@@ -14,12 +13,6 @@ const FAKE_CLI = path.join(repoRoot, 'runner', 'test', 'fake-cli.mjs');
 const DEFAULTS = readJsonFile(path.join(repoRoot, 'config', 'config.json'));
 const ID = 'CEA-T';
 const MODEL = 'fake/model-a';
-
-// Snapshot and diff come from git.mjs (CEA-9). Until it lands, the checks on them are todo.
-const GIT_TODO = (() => {
-  try { gitLib.snapshot({}); } catch (e) { if (/not implemented/.test(e.message)) return 'git.snapshot comes with CEA-9'; }
-  return false;
-})();
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function until(cond, ms = 15_000) {
@@ -52,7 +45,7 @@ function setup(t, { config = {}, task = {}, statement = 'Сделай файл.\
   const taskDir = path.join(state, 'tasks', ID);
   fs.mkdirSync(taskDir, { recursive: true });
   fs.writeFileSync(path.join(taskDir, 'statement.md'), statement);
-  const env = { AGENT_TASK_STATE_DIR: state, AGENT_FAKE_SCENARIO: files.scenario };
+  const env = { AGENT_TASK_STATE_DIR: state, AGENT_FAKE_SCENARIO: files.scenario, AGENT_TASK_TEST_ADAPTERS: '1' };
   const roundDir = n => path.join(taskDir, `r${n}`);
   return {
     plugin, repo, dir, state, store, env, roundDir, files,
@@ -72,6 +65,19 @@ function setup(t, { config = {}, task = {}, statement = 'Сделай файл.\
     round: n => store.getRound(ID, n),
   };
 }
+
+/** Starts the worker of round n detached, as submit does; it is stopped after the test. Returns its pid. */
+async function startWorker(t, s, n, extraEnv = {}) {
+  const { createContext } = await import(pathToFileURL(path.join(s.plugin.root, 'runner', 'lib', 'cli.mjs')));
+  const { spawnWorker } = await import(pathToFileURL(path.join(s.plugin.root, 'runner', 'lib', 'worker.mjs')));
+  const ctx = createContext({ env: cleanEnv({ ...s.env, ...extraEnv }), cwd: s.dir, pluginRoot: s.plugin.root, stderr: () => {} }, 'submit');
+  let pid;
+  try { pid = spawnWorker(ctx, ID, n); } finally { ctx.close(); } // the temp dirs go before later hooks run
+  t.after(() => killTree(pid));
+  return pid;
+}
+
+const readLog = (s, n) => fs.readFileSync(path.join(s.roundDir(n), 'runner.log'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
 
 test('worker: a round end to end — prompt on stdin, events, report, result.json, event, cleanup', t => {
   const s = setup(t, { statement: NASTY });
@@ -198,7 +204,8 @@ test('check 21: a report without JSON or not by the schema — report.md kept, r
 test('check 12: timeout stops the whole process tree; round timeout, event written, session kept', async t => {
   const s = setup(t, { task: { timeout_sec: 2 } });
   const childPid = path.join(s.dir, 'grandchild.pid');
-  s.scenario([session('sess-t'), { write: { path: 'partial.txt', content: 'half done' } }, { child: childPid }, { sleep: 60_000 }]);
+  // The grandchild is started outside the CLI's job object: only taskkill /T reaches it then.
+  s.scenario([session('sess-t'), { write: { path: 'partial.txt', content: 'half done' } }, { child: childPid, outside_job: true }, { sleep: 60_000 }]);
   const started = Date.now();
   const r = s.worker(s.open());
   assert.ok(Date.now() - started < 30_000, 'the worker does not wait for the CLI to finish');
@@ -211,10 +218,15 @@ test('check 12: timeout stops the whole process tree; round timeout, event writt
   assert.ok(await until(() => !isAlive(row.cli_pid) && !isAlive(grandchild), 5000), 'CLI and its child are stopped');
   assert.equal(s.store.listEvents(ID).length, 1);
   assert.equal(s.result(1).status, 'timeout');
-  await t.test('partial diff is saved', { todo: GIT_TODO }, () => {
+  await t.test('partial diff is saved', () => {
     const res = s.result(1);
-    assert.ok(res.snapshot_sha);
+    assert.ok(res.snapshot_sha, JSON.stringify(res.warnings));
+    assert.equal(row.snapshot_sha, res.snapshot_sha);
+    assert.equal(git(s.repo, 'rev-parse', `refs/agent-task/${ID}/r1`), res.snapshot_sha, 'the snapshot is in its ref r<N>');
     assert.match(fs.readFileSync(path.join(s.roundDir(1), 'diff.full.patch'), 'utf8'), /partial\.txt/);
+    assert.match(fs.readFileSync(path.join(s.roundDir(1), 'diff.round.patch'), 'utf8'), /partial\.txt/);
+    assert.deepEqual(res.diff.files.map(f => f.path), ['partial.txt']);
+    assert.ok(readLog(s, 1).some(l => l.event === 'git' && l.args?.[0] === 'read-tree' && l.level === 'info'), 'git commands of the snapshot are in runner.log');
   });
 });
 
@@ -306,12 +318,7 @@ test('check 13: worker killed mid-round — the next runner call marks lost_proc
   const childPid = path.join(s.dir, 'grandchild.pid');
   s.scenario([session('sess-lost'), { child: childPid }, { sleep: 60_000 }]);
   const n = s.open();
-  const { createContext } = await import(pathToFileURL(path.join(s.plugin.root, 'runner', 'lib', 'cli.mjs')));
-  const { spawnWorker } = await import(pathToFileURL(path.join(s.plugin.root, 'runner', 'lib', 'worker.mjs')));
-  const ctx = createContext({ env: cleanEnv(s.env), cwd: s.dir, pluginRoot: s.plugin.root, stderr: () => {} }, 'submit');
-  let workerPid;
-  try { workerPid = spawnWorker(ctx, ID, n); } finally { ctx.close(); } // the temp dirs go before later hooks run
-  t.after(() => killTree(workerPid));
+  const workerPid = await startWorker(t, s, n);
   assert.equal(s.round(1).worker_pid, workerPid, 'the pid is in the round right after spawn');
 
   runCli(['status', ID], { entry: s.plugin.entry, env: s.env });
@@ -404,4 +411,84 @@ test('reconcile: commands that must not create the state root do not', t => {
   const state = path.join(tmpDir(t), 'none');
   runCli(['status', 'X-1'], { entry, env: { AGENT_TASK_STATE_DIR: state } });
   assert.equal(fs.existsSync(state), false);
+});
+
+test('snapshot: a worktree HEAD off the task branch is head_moved in the round warnings; round 2 diff starts at round 1', t => {
+  const s = setup(t, { task: { branch: 'feature' } });
+  s.scenario([session('s'), { write: { path: 'one.txt', content: '1' } }, result(reportText())]);
+  s.worker(s.open());
+  const first = s.result(1);
+  assert.ok(first.warnings.some(w => w.code === 'head_moved'), JSON.stringify(first.warnings));
+  s.scenario([session('s'), { write: { path: 'two.txt', content: '2' } }, result(reportText({ ...REPORT, remarks_addressed: [{ item: 'a', resolution: 'b' }] }))]);
+  s.worker(s.open('new_session', { remarks: 'r' }));
+  const second = s.result(2);
+  assert.equal(git(s.repo, 'rev-parse', `refs/agent-task/${ID}/r2`), second.snapshot_sha);
+  const roundPatch = fs.readFileSync(path.join(s.roundDir(2), 'diff.round.patch'), 'utf8');
+  assert.match(roundPatch, /two\.txt/);
+  assert.doesNotMatch(roundPatch, /one\.txt/, 'the round diff starts at the previous snapshot');
+  assert.deepEqual(second.diff.files.map(f => f.path).sort(), ['one.txt', 'two.txt']);
+});
+
+test('heartbeat goes on through snapshot and verify: a verify longer than the lost threshold is not lost_process', async t => {
+  // Tests shorten the liveness timings; the defaults are 15 s and 120 s.
+  const timing = { AGENT_TASK_TEST_HEARTBEAT_MS: '200', AGENT_TASK_TEST_LOST_AFTER_MS: '1500' };
+  const marker = 'verify-started.txt';
+  const s = setup(t, { task: { verify: [`node -e "require('fs').writeFileSync('${marker}', ''); setTimeout(() => {}, 5000)"`] } });
+  s.scenario([session('s'), result(reportText())]);
+  const n = s.open();
+  await startWorker(t, s, n, timing);
+  assert.ok(await until(() => fs.existsSync(path.join(s.repo, marker))), 'verify runs');
+  await sleep(2500);
+  runCli(['status', ID], { entry: s.plugin.entry, env: { ...s.env, ...timing } });
+  assert.equal(s.round(n).status, 'running', 'a worker in verify keeps its heartbeat');
+  assert.ok(await until(() => s.round(n).status === 'completed', 20_000), s.round(n).status);
+  assert.equal(s.result(n).checks.verify[0].passed, true);
+
+  // The shortened threshold is in effect: a heartbeat 2 s old is lost with it.
+  const stale = s.open('new_session', { remarks: 'r' });
+  s.store.updateRound(ID, stale, { heartbeat_at: new Date(Date.now() - 2000).toISOString() });
+  runCli(['status', ID], { entry: s.plugin.entry, env: { ...s.env, ...timing } });
+  assert.equal(s.round(stale).reason, 'lost_process');
+});
+
+test('a round finished meanwhile (cancel, abort, reconcile): result.json takes status and event_id from the store', async t => {
+  const s = setup(t);
+  s.scenario([session('s'), { sleep: 3000 }, result(reportText())]);
+  const n = s.open();
+  await startWorker(t, s, n);
+  assert.ok(await until(() => s.round(n).session_id === 's'), 'the CLI runs');
+  const fin = s.store.finishRound(ID, n, { status: 'cancelled', reason: 'abort' });
+  const resultFile = path.join(s.roundDir(n), 'result.json');
+  assert.ok(await until(() => fs.existsSync(resultFile), 20_000), 'the worker writes result.json');
+  const res = s.result(n);
+  assert.equal(res.status, 'cancelled');
+  assert.equal(res.reason, 'abort');
+  assert.equal(res.event_id, fin.event_id, 'event_id of the event in the store');
+  assert.deepEqual(s.store.listEvents(ID).map(e => e.event_id), [fin.event_id]);
+  assert.equal(git(s.repo, 'for-each-ref', `refs/agent-task/${ID}/r1`), '', 'no snapshot of the worker over a closed round');
+});
+
+test('abort of a running round: worker, CLI and its child are stopped; the round is cancelled with one event', async t => {
+  const s = setup(t, { task: { options: { worktree_owner: 'caller' } } });
+  const childPid = path.join(s.dir, 'grandchild.pid');
+  s.scenario([session('sess-a'), { child: childPid }, { sleep: 60_000 }]);
+  const n = s.open();
+  const workerPid = await startWorker(t, s, n);
+  assert.ok(await until(() => s.round(n).cli_pid && fs.existsSync(childPid)), 'the CLI runs');
+  const { cli_pid } = s.round(n);
+  const grandchild = Number(fs.readFileSync(childPid, 'utf8'));
+  t.after(() => { killTree(cli_pid); killTree(grandchild); });
+  const r = runCli(['abort', ID], { entry: s.plugin.entry, env: s.env });
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.equal(r.json.round_cancelled, true);
+  assert.ok(await until(() => !isAlive(workerPid) && !isAlive(cli_pid) && !isAlive(grandchild), 5000), 'worker, CLI and child stopped');
+  const row = s.round(n);
+  assert.equal(row.status, 'cancelled');
+  assert.equal(row.reason, 'abort');
+  assert.equal(row.snapshot_sha, r.json.snapshot_sha);
+  assert.equal(s.store.listEvents(ID).length, 1);
+});
+
+test('the tests leave the repository they run from alone: no refs/agent-task/undefined there', () => {
+  assert.equal(git(repoRoot, 'for-each-ref', 'refs/agent-task/undefined'), '');
 });

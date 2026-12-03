@@ -81,7 +81,10 @@ test('models list: every agent with its default and models; --agent filters', t 
   const env = { AGENT_TASK_STATE_DIR: path.join(tmpDir(t), 's') };
   const all = runCli(['models', 'list'], { entry, env });
   assert.equal(all.code, 0);
-  assert.deepEqual(all.json, { ok: true, agents: { ...MODELS, fake: { default: null, models: [] } } });
+  assert.deepEqual(all.json, { ok: true, agents: MODELS }, 'the test stand-in fake is not shown to users');
+  assert.equal(runCli(['models', 'list', '--agent', 'fake'], { entry, env }).json.error.code, 'bad_args');
+  const tests = runCli(['models', 'list', '--agent', 'fake'], { entry, env: { ...env, AGENT_TASK_TEST_ADAPTERS: '1' } });
+  assert.deepEqual(tests.json, { ok: true, agents: { fake: { default: null, models: [] } } });
   const glm = runCli(['models', 'list', '--agent', 'glm'], { entry, env });
   assert.deepEqual(glm.json, { ok: true, agents: { glm: MODELS.glm } });
   const bad = runCli(['models', 'list', '--agent', 'nope'], { entry, env });
@@ -107,7 +110,16 @@ test('doctor: common checks pass here; module checks report what is missing', t 
   assert.ok(byName.state_root.detail.includes(state));
   for (const c of r.json.checks) assert.deepEqual(Object.keys(c).sort(), ['detail', 'name', 'ok']);
   assert.ok(r.json.checks.some(c => c.name.startsWith('codex')));
+  assert.equal(r.json.checks.some(c => c.name.startsWith('fake')), false, 'the test stand-in is not shown to users');
+  assert.doesNotMatch(byName.models.detail, /fake/);
   assert.equal(r.json.healthy, r.json.checks.every(c => c.ok));
+});
+
+test('doctor --agent fake: bad_args for users; with AGENT_TASK_TEST_ADAPTERS=1 one check "fake: cli"', t => {
+  const env = { AGENT_TASK_STATE_DIR: path.join(tmpDir(t), 's') };
+  assert.equal(runCli(['doctor', '--agent', 'fake'], { env }).json.error.code, 'bad_args');
+  const r = runCli(['doctor', '--agent', 'fake'], { env: { ...env, AGENT_TASK_TEST_ADAPTERS: '1' } });
+  assert.deepEqual(r.json.checks.filter(c => c.name.startsWith('fake')).map(c => c.name), ['fake: cli']);
 });
 
 test('doctor --agent glm: only that module; a broken user config is a failed check, not a crash', t => {

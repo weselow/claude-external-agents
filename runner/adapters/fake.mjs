@@ -1,4 +1,5 @@
 // Agent module "fake" (docs/spec.md, section 13): a test stand-in that runs runner/test/fake-cli.mjs.
+// Registered only with AGENT_TASK_TEST_ADAPTERS=1 (runner/lib/agents.mjs).
 // Its events are JSON lines: {"type": "session", "id"}, {"type": "model", "id"},
 // {"type": "warning", "code", "message"}, {"type": "result", "text", "ok"?, "usage"?, "context"?}.
 // Settings (config "agents.fake"): script — path of the CLI script; prompt: "stdin" (default) or "arg".
@@ -25,8 +26,8 @@ export function resolveCli({ settings = {} }) {
 
 /** @param {import('./interface.mjs').AdapterConfig} cfg @returns {import('./interface.mjs').Check[]} */
 export function doctor(cfg) {
-  try { return [{ name: 'fake: cli', ok: true, detail: resolveCli(cfg).script }]; }
-  catch (e) { return [{ name: 'fake: cli', ok: false, detail: e.message }]; }
+  try { return [{ name: 'cli', ok: true, detail: resolveCli(cfg).script }]; }
+  catch (e) { return [{ name: 'cli', ok: false, detail: e.message }]; }
 }
 
 /** @returns {import('./interface.mjs').EnvRules} */
