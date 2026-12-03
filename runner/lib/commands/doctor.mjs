@@ -51,7 +51,7 @@ function config(ctx) {
 
 function models(ctx) {
   const all = ctx.models();
-  return agentNames().map(a => `${a}: ${all[a]?.models?.length ?? 0} model(s), default ${all[a]?.default ?? 'none'}`).join('; ') + ` (${ctx.modelsPath})`;
+  return agentNames(ctx.env).map(a => `${a}: ${all[a]?.models?.length ?? 0} model(s), default ${all[a]?.default ?? 'none'}`).join('; ') + ` (${ctx.modelsPath})`;
 }
 
 // The module's own checks, prefixed with its name; a module that cannot run doctor is one failed check.
@@ -59,7 +59,7 @@ async function agentChecks(name, ctx) {
   let settings = {};
   try { settings = ctx.config().agents?.[name] ?? {}; } catch { /* reported by the "config" check */ }
   try {
-    const adapter = await loadAdapter(name);
+    const adapter = await loadAdapter(name, ctx.env);
     const list = await adapter.doctor({ settings, env: ctx.env });
     return list.map(c => ({ name: `${name}: ${c.name}`, ok: c.ok === true, detail: String(c.detail ?? '') }));
   } catch (e) {
@@ -68,7 +68,7 @@ async function agentChecks(name, ctx) {
 }
 
 export async function run(opts, ctx) {
-  if (opts.agent !== undefined) assertAgent(opts.agent);
+  if (opts.agent !== undefined) assertAgent(opts.agent, ctx.env);
   const checks = [
     await check('node', nodeVersion),
     await check('sqlite', sqliteVersion),
@@ -77,6 +77,6 @@ export async function run(opts, ctx) {
     await check('config', () => config(ctx)),
     await check('models', () => models(ctx)),
   ];
-  for (const name of opts.agent !== undefined ? [opts.agent] : agentNames()) checks.push(...await agentChecks(name, ctx));
+  for (const name of opts.agent !== undefined ? [opts.agent] : agentNames(ctx.env)) checks.push(...await agentChecks(name, ctx));
   return { healthy: checks.every(c => c.ok), checks };
 }

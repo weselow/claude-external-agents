@@ -13,15 +13,23 @@ import { RunnerError } from './errors.mjs';
 import * as git from './git.mjs';
 import { isAlive, killTree, spawnDetached } from './proc.mjs';
 import { buildPrompt, loadReportSchema, parseReport } from './prompt.mjs';
+import { journal } from './journal.mjs';
 import { TERMINAL_STATUSES } from './store.mjs';
 
 const HEARTBEAT_MS = 15_000;
 const LOST_AFTER_MS = 120_000;
 // Tests shorten the liveness timings (AGENT_TASK_TEST_HEARTBEAT_MS, AGENT_TASK_TEST_LOST_AFTER_MS);
 // without them a round gets the values of section 12.
+const ms = (value, fallback) => (Number(value) > 0 ? Number(value) : fallback);
 function timings(env = {}) {
-  const ms = (value, fallback) => (Number(value) > 0 ? Number(value) : fallback);
   return { heartbeat: ms(env.AGENT_TASK_TEST_HEARTBEAT_MS, HEARTBEAT_MS), lostAfter: ms(env.AGENT_TASK_TEST_LOST_AFTER_MS, LOST_AFTER_MS) };
+}
+
+// Section 4.3, 12: an open task with no round after this long is a submit that died before round 1.
+// Tests shorten it with AGENT_TASK_TEST_PREPARE_LIMIT_MS.
+const PREPARE_LIMIT_MS = 120_000;
+export function prepareLost(task, last, env = {}, now = Date.now()) {
+  return task.state === 'open' && !last && now - Date.parse(task.created_at) > ms(env.AGENT_TASK_TEST_PREPARE_LIMIT_MS, PREPARE_LIMIT_MS);
 }
 // After the CLI exits, a grandchild may still hold its stdout open; do not wait for it longer than this.
 const EXIT_GRACE_MS = 5_000;
@@ -146,7 +154,7 @@ function cleanup(r) {
 
 async function execute(r) {
   r.cfg = r.ctx.config();
-  r.adapter = await loadAdapter(r.task.agent);
+  r.adapter = await loadAdapter(r.task.agent, r.ctx.env);
   const cfg = { settings: r.cfg.agents?.[r.task.agent] ?? {}, env: r.ctx.env };
   const rules = await r.adapter.envRules(cfg);
   r.shellEnv = stripEnv(r.ctx.env, [], r.cfg.env_keep).env;
@@ -539,6 +547,16 @@ function eventOf(task, res, event_id) {
 
 // ---- reconciliation (section 12) ----
 
+// Tests stop a command at a named point to change the state under it (AGENT_TASK_TEST_HOLD_AT, section 13):
+// it writes <AGENT_TASK_TEST_HOLD_FILE>.reached and waits, up to 30 s, until the test creates the file itself.
+export function testHold(env, at) {
+  const file = env.AGENT_TASK_TEST_HOLD_FILE;
+  if (env.AGENT_TASK_TEST_HOLD_AT !== at || !file) return;
+  fs.writeFileSync(file + '.reached', '');
+  const cell = new Int32Array(new SharedArrayBuffer(4));
+  for (const end = Date.now() + 30_000; !fs.existsSync(file) && Date.now() < end;) Atomics.wait(cell, 0, 0, 50);
+}
+
 /**
  * For every queued or running round: a result.json without a final status is finished from the file;
  * a lost round (dead worker, heartbeat older than 120 s, or no heartbeat and created over 120 s ago)
@@ -551,6 +569,49 @@ export async function reconcile(ctx, store = ctx.store()) {
       ctx.stderr?.(`agent-task: reconcile ${row.task_id} r${row.round}: ${e.message}\n`);
       roundLog(roundDir(ctx.stateRoot(), row.task_id, row.round), row.task_id, row.round)('error', 'reconcile.failed', { message: e.message });
     }
+  }
+  for (const task of store.openTasksWithoutRounds()) failLostPrepare(ctx, store, task);
+}
+
+// A submit that died after the task record and before round 1: failed/prepare, so the same task_id can be
+// submitted again (replaced_failed). The repository lock is held from the decision to the end of the rollback,
+// so a new submit of the same task_id cannot create its worktree in between and lose it to this rollback.
+// The lock is tried, never awaited: a command (status --wait above all) must not hang on reconciliation;
+// a held lock puts the task off to the next call.
+function failLostPrepare(ctx, store, task) {
+  if (!prepareLost(task, null, ctx.env)) return;
+  testHold(ctx.env, 'reconcile.prepare_lost');
+  const log = journal(path.join(taskDir(ctx.stateRoot(), task.task_id), 'runner.log'), { task_id: task.task_id, round: null, command: ctx.command });
+  try {
+    git.repoLock(store, task.repo, { waitMs: 0 })(() => {
+      // The list was read before the lock: a slow submit may have opened round 1 since, or a new one replaced the task.
+      if (!store.failLostPrepare(task.task_id, task.created_at)) {
+        log({ level: 'info', event: 'reconcile.prepare_lost_stale', created_at: task.created_at });
+        return;
+      }
+      log({ level: 'warn', event: 'reconcile.prepare_lost', created_at: task.created_at, branch: task.branch, worktree: task.worktree });
+      rollbackLostPrepare(ctx, task, log);
+    });
+  } catch (e) { // another command holds the lock (busy): the next call retries
+    log({ level: 'warn', event: 'reconcile.prepare_lost_skipped', message: e.message });
+  }
+}
+
+// Removes the branch and worktree the lost submit made under the runner's own names (git.leftoverPrepare);
+// the caller's names and ready worktree stay. Runs under the caller's lock. Never throws: a failure is a warning.
+function rollbackLostPrepare(ctx, task, log) {
+  const t0 = Date.now();
+  try {
+    const requested = task.options.requested ?? {};
+    const left = git.leftoverPrepare({ repo: task.repo, task_id: task.task_id, agent: task.agent, branch: requested.branch ?? null,
+      worktree: requested.worktree ?? null, worktrees_root: ctx.config().worktrees_root, log });
+    const { errors } = left ? git.rollbackPrepare({ repo: task.repo, ...left, log }) : { errors: [] };
+    log({ level: errors.length ? 'warn' : 'info', event: 'reconcile.prepare_rollback', worktree: left?.worktree ?? null,
+      branch: left?.created.branch ? left.branch : null, errors, duration_ms: Date.now() - t0 });
+    if (errors.length) ctx.stderr?.(`agent-task: rollback of the lost submit ${task.task_id}: ${errors.join('; ')}\n`);
+  } catch (e) {
+    log({ level: 'warn', event: 'reconcile.prepare_rollback', worktree: null, branch: null, errors: [e.message], duration_ms: Date.now() - t0 });
+    ctx.stderr?.(`agent-task: rollback of the lost submit ${task.task_id}: ${e.message}\n`);
   }
 }
 
@@ -571,7 +632,7 @@ async function reconcileRound(ctx, store, row) {
   if (row.cli_pid) log('info', 'reconcile.cli_stop', { pid: row.cli_pid, killed: killTree(row.cli_pid, row.cli_started_at) });
   const r = newRun(ctx, task, row, dir, log);
   try { r.cfg = ctx.config(); } catch (e) { log('warn', 'reconcile.config_failed', { message: e.message }); }
-  r.live.session_id = row.session_id ?? await sessionFromEvents(task.agent, dir, log);
+  r.live.session_id = row.session_id ?? await sessionFromEvents(task.agent, ctx.env, dir, log);
   r.outcome = { status: 'failed', reason: 'lost_process', message: `worker lost: ${why}` };
   await conclude(r, { verify: false });
 }
@@ -583,10 +644,10 @@ function lostReason(row, now, lostAfter) {
   return now - Date.parse(row.created_at) > lostAfter ? `worker did not start within ${sec}` : null;
 }
 
-async function sessionFromEvents(agent, dir, log) {
+async function sessionFromEvents(agent, env, dir, log) {
   const file = path.join(dir, 'events.jsonl');
   if (!fs.existsSync(file)) return null;
-  const adapter = await loadAdapter(agent);
+  const adapter = await loadAdapter(agent, env);
   const state = {};
   for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
     if (!line.trim()) continue;

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { agentNames, loadAdapter, assertSupported, loadModels, resolveModel } from '../lib/agents.mjs';
+import { agentNames, assertAgent, loadAdapter, assertSupported, loadModels, resolveModel } from '../lib/agents.mjs';
 import { ADAPTER_EXPORTS } from '../adapters/interface.mjs';
 import { repoRoot } from './helpers.mjs';
 
@@ -43,6 +43,15 @@ test('registry: the test stand-in fake is hidden from users, known only with AGE
     assert.deepEqual(agentNames().sort(), ['codex', 'fake', 'glm']);
     assert.equal(typeof (await loadAdapter('fake')).parseLine, 'function');
   });
+});
+
+test('registry: AGENT_TASK_TEST_ADAPTERS comes from the env it is given (ctx.env), not from process.env', async () => {
+  delete process.env.AGENT_TASK_TEST_ADAPTERS;
+  const env = { AGENT_TASK_TEST_ADAPTERS: '1' };
+  assert.deepEqual(agentNames(env).sort(), ['codex', 'fake', 'glm']);
+  assert.doesNotThrow(() => assertAgent('fake', env));
+  assert.equal(typeof (await loadAdapter('fake', env)).parseLine, 'function');
+  assert.throws(() => assertAgent('fake', {}), code('bad_args'));
 });
 
 for (const name of ['codex', 'glm', 'fake']) {

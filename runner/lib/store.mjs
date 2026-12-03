@@ -41,7 +41,8 @@ CREATE TABLE IF NOT EXISTS repo_locks (repo TEXT PRIMARY KEY, owner_pid INTEGER 
 
 const TASK_INSERT = ['task_id', 'request_id', 'agent', 'repo', 'base_ref', 'base_sha', 'branch', 'worktree', 'model',
   'effort', 'title', 'timeout_sec', 'max_rounds', 'setup', 'verify', 'options'];
-const TASK_UPDATE = new Set(['base_sha', 'branch', 'worktree', 'title', 'options']);
+// timeout_sec: revise --timeout sets the limit for its round and the rounds after it (section 4.5).
+const TASK_UPDATE = new Set(['base_sha', 'branch', 'worktree', 'title', 'timeout_sec', 'options']);
 const ROUND_UPDATE = new Set(['worker_pid', 'cli_pid', 'cli_started_at', 'heartbeat_at', 'last_event_at', 'session_id',
   'actual_model', 'exit_code', 'snapshot_sha']);
 const JSON_COLUMNS = { verify: '[]', options: '{}' };
@@ -100,6 +101,12 @@ export class Store {
 
   getTask(task_id) { return taskRow(this.db.prepare('SELECT * FROM tasks WHERE task_id = ?').get(task_id)); }
   findTaskByRequest(request_id) { return taskRow(this.db.prepare('SELECT * FROM tasks WHERE request_id = ?').get(request_id)); }
+  /** Open tasks with no round yet: a submit still preparing round 1, or one that died before it (section 12). */
+  openTasksWithoutRounds() {
+    return this.db.prepare(`SELECT * FROM tasks WHERE state = 'open'
+      AND NOT EXISTS (SELECT 1 FROM rounds r WHERE r.task_id = tasks.task_id) ORDER BY created_at, task_id`).all().map(taskRow);
+  }
+
   listTasks() { return this.db.prepare('SELECT * FROM tasks ORDER BY created_at, task_id').all().map(taskRow); }
 
   #requireTask(task_id) {
@@ -144,11 +151,23 @@ export class Store {
     this.db.prepare('DELETE FROM tasks WHERE task_id = ?').run(task_id);
   }
 
-  updateTask(task_id, fields) {
+  /** With owner (the request_id of the submit that created the record), only that record while it is open. */
+  updateTask(task_id, fields, { owner } = {}) {
     const { sql, params } = assignments(fields, TASK_UPDATE, 'updateTask');
-    this.#requireTask(task_id);
-    this.db.prepare(`UPDATE tasks SET ${sql} WHERE task_id = :task_id`).run({ ...params, task_id });
-    return this.getTask(task_id);
+    return this.tx(() => {
+      if (owner === undefined) this.#requireTask(task_id); else this.#requireOwnOpen(task_id, owner);
+      this.db.prepare(`UPDATE tasks SET ${sql} WHERE task_id = :task_id`).run({ ...params, task_id });
+      return this.getTask(task_id);
+    });
+  }
+
+  // A slow submit works only on the record it created (section 12): after a reconciliation failed its task,
+  // a new submit may hold the same task_id. request_id is unique per record; failed or replaced is task_closed.
+  #requireOwnOpen(task_id, owner) {
+    const task = this.#requireTask(task_id);
+    if (task.request_id !== owner) throw new RunnerError('task_closed', `task ${task_id} was replaced by another submit (request ${task.request_id})`);
+    if (task.state !== 'open') throw new RunnerError('task_closed', `task ${task_id} is ${task.state}`);
+    return task;
   }
 
   /** open -> accepted | aborted. A task not open is task_closed. */
@@ -164,8 +183,39 @@ export class Store {
     return this.tx(() => {
       const task = this.#requireTask(task_id);
       if (task.state !== 'open') throw new RunnerError('task_closed', `task ${task_id} is ${task.state}`);
-      this.db.prepare('UPDATE tasks SET state = ?, reason = ?, closed_at = ? WHERE task_id = ?').run(state, reason, this.now(), task_id);
-      return this.getTask(task_id);
+      return this.#setState(task_id, state, reason);
+    });
+  }
+
+  #setState(task_id, state, reason) {
+    this.db.prepare('UPDATE tasks SET state = ?, reason = ?, closed_at = ? WHERE task_id = ?').run(state, reason, this.now(), task_id);
+    return this.getTask(task_id);
+  }
+
+  /**
+   * failed/prepare for a submit lost before round 1 (section 12), decided on fresh data in one transaction:
+   * only while the task is still open, has no rounds and is the same record (created_at). Else null.
+   */
+  /**
+   * Rollback of submit (section 4.2): failed/prepare for the task and its round 1, in one transaction and only
+   * on the record that submit created (owner = its request_id); round 1 only if that submit opened it.
+   * Returns the task, or null when the record is another submit's (or gone). A task already failed stays as it is.
+   */
+  failOwnPrepare(task_id, owner) {
+    return this.tx(() => {
+      const task = this.getTask(task_id);
+      if (task?.request_id !== owner) return null;
+      const round = this.getRound(task_id, 1);
+      if (round?.request_id === owner) this.#finishRow(round, { status: 'failed', reason: 'prepare' });
+      return task.state === 'open' ? this.#setState(task_id, 'failed', 'prepare') : task;
+    });
+  }
+
+  failLostPrepare(task_id, created_at) {
+    return this.tx(() => {
+      const task = this.getTask(task_id);
+      if (task?.state !== 'open' || task.created_at !== created_at || this.lastRound(task_id)) return null;
+      return this.#setState(task_id, 'failed', 'prepare');
     });
   }
 
@@ -182,10 +232,13 @@ export class Store {
   /**
    * Opens round N+1 in queued. after_round is the caller's view of the last round (0 before the first).
    * A known request_id returns its round with duplicate=true; otherwise the checks are, in order:
-   * not_found, task_closed, busy (a round is active), stale_round, max_rounds.
+   * not_found, task_closed, busy (a round is active), stale_round, max_rounds, and for kind revise a session
+   * to continue: a last round without session_id is bad_args (section 4.5: only --new-session goes on from it).
+   * With owner (submit) the record must be the one that submit created and still open, else task_closed.
    */
-  openRound(task_id, { request_id, kind, after_round }) {
+  openRound(task_id, { request_id, kind, after_round, owner }) {
     return this.tx(() => {
+      if (owner !== undefined) this.#requireOwnOpen(task_id, owner);
       const dup = this.db.prepare('SELECT * FROM rounds WHERE task_id = ? AND request_id = ?').get(task_id, request_id);
       if (dup) return { round: plain(dup), duplicate: true };
       const task = this.#requireTask(task_id);
@@ -195,6 +248,9 @@ export class Store {
       const n = last?.round ?? 0;
       if (after_round !== n) throw new RunnerError('stale_round', `last finished round of ${task_id} is ${n}, not ${after_round}`);
       if (n >= task.max_rounds) throw new RunnerError('max_rounds', `task ${task_id} already has ${n} of ${task.max_rounds} rounds`);
+      if (kind === 'revise' && !last?.session_id) {
+        throw new RunnerError('bad_args', `round ${n} of ${task_id} has no session_id (the agent session did not start): continue with --new-session`);
+      }
       this.db.prepare(`INSERT INTO rounds (task_id, round, request_id, kind, status, created_at)
         VALUES (?, ?, ?, ?, 'queued', ?)`).run(task_id, n + 1, request_id, kind, this.now());
       return { round: this.getRound(task_id, n + 1), duplicate: false };
@@ -227,15 +283,18 @@ export class Store {
    */
   finishRound(task_id, round, { status, reason = null, ...fields }, { event_id = randomUUID() } = {}) {
     if (!TERMINAL_STATUSES.has(status)) throw new RunnerError('internal', `finishRound: ${status} is not a terminal status`);
-    const { sql, params } = assignments(fields, ROUND_UPDATE, 'finishRound');
-    return this.tx(() => {
-      const row = this.#requireRound(task_id, round);
-      if (TERMINAL_STATUSES.has(row.status)) return { changed: false, round: row, event_id: null };
-      this.db.prepare(`UPDATE rounds SET status = :status, reason = :reason, finished_at = :finished_at${sql ? ', ' + sql : ''}
-        WHERE task_id = :task_id AND round = :round`).run({ ...params, status, reason, finished_at: this.now(), task_id, round });
-      this.db.prepare('INSERT INTO events (event_id, task_id, round) VALUES (?, ?, ?)').run(event_id, task_id, round);
-      return { changed: true, round: this.getRound(task_id, round), event_id };
-    });
+    const set = assignments(fields, ROUND_UPDATE, 'finishRound');
+    return this.tx(() => this.#finishRow(this.#requireRound(task_id, round), { status, reason, set, event_id }));
+  }
+
+  // Inside a transaction: the terminal status and its event; a row already terminal stays as it is.
+  #finishRow(row, { status, reason, set = { sql: '', params: {} }, event_id = randomUUID() }) {
+    const { task_id, round } = row;
+    if (TERMINAL_STATUSES.has(row.status)) return { changed: false, round: row, event_id: null };
+    this.db.prepare(`UPDATE rounds SET status = :status, reason = :reason, finished_at = :finished_at${set.sql ? ', ' + set.sql : ''}
+      WHERE task_id = :task_id AND round = :round`).run({ ...set.params, status, reason, finished_at: this.now(), task_id, round });
+    this.db.prepare('INSERT INTO events (event_id, task_id, round) VALUES (?, ?, ?)').run(event_id, task_id, round);
+    return { changed: true, round: this.getRound(task_id, round), event_id };
   }
 
   /** Rounds in queued or running, with the task fields reconciliation needs (section 12). */

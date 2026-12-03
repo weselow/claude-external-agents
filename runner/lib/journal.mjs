@@ -9,7 +9,16 @@ export const taskDir = (stateRoot, task_id) => path.join(stateRoot, 'tasks', tas
 export const roundDir = (stateRoot, task_id, round) => path.join(taskDir(stateRoot, task_id), `r${round}`);
 
 /** Returns log(entry): appends {ts, ...base, ...entry} as one line to file; level defaults to info. */
+// The directory is made again when it went meanwhile: a new submit of the same task_id moves the directory
+// of a failed task aside (store.createTask), and a slow submit of the old record still logs its rollback.
 export function journal(file, base = {}) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  return entry => fs.appendFileSync(file, JSON.stringify({ ts: new Date().toISOString(), level: 'info', ...base, ...entry }) + '\n');
+  return entry => {
+    const line = JSON.stringify({ ts: new Date().toISOString(), level: 'info', ...base, ...entry }) + '\n';
+    try { fs.appendFileSync(file, line); } catch (e) {
+      if (e.code !== 'ENOENT') throw e;
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.appendFileSync(file, line);
+    }
+  };
 }

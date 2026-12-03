@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  assertWorktreeFree, deleteBranch, messageCommit, moveBranch, prepareWorktree, removeWorktree, repoLock, repoRoot, resolveBase,
+  assertWorktreeFree, deleteBranch, leftoverPrepare, messageCommit, moveBranch, prepareWorktree, removeWorktree, repoLock, repoRoot, resolveBase,
   rollbackPrepare, snapshot, snapshotRef, worktreeBusy, writeDiffs,
 } from '../lib/git.mjs';
 import { openStore } from '../lib/store.mjs';
@@ -266,6 +266,14 @@ test('check 19: rollback removes the own branch and worktree and never the calle
   assert.equal(worktreePaths(repo).length, 2);
 });
 
+test('leftoverPrepare (R4): a --worktree from the caller is never the runner\'s, even at the default path on the task branch', t => {
+  const { repo, base } = repoIn(t);
+  const own = prepareWorktree({ repo, task_id: 'T1', agent: 'glm', base_sha: base });
+  const left = leftoverPrepare({ repo, task_id: 'T1', agent: 'glm' });
+  assert.ok(left && same(left.worktree, own.worktree), 'without --worktree the default pair is the runner\'s');
+  assert.equal(leftoverPrepare({ repo, task_id: 'T1', agent: 'glm', worktree: own.worktree }), null);
+});
+
 test('check 19: a failed worktree add leaves no branch behind', t => {
   const { repo, base, dir } = repoIn(t);
   write(dir, 'file', 'not a directory');
@@ -317,9 +325,11 @@ test('worktreeBusy: a process with its cwd inside holds the worktree', { skip: p
   const p = prepareWorktree({ repo, task_id: 'T1', agent: 'glm', base_sha: base });
   assert.equal(worktreeBusy(p.worktree), false);
   const { spawn } = await import('node:child_process');
-  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { cwd: p.worktree, stdio: 'ignore' });
+  // 'spawn' fires before the child has opened its current directory; wait until its own code runs.
+  const child = spawn(process.execPath, ['-e', 'process.stdout.write("up"); setInterval(() => {}, 1000)'],
+    { cwd: p.worktree, stdio: ['ignore', 'pipe', 'ignore'] });
   try {
-    await new Promise(r => child.once('spawn', r));
+    await new Promise(r => child.stdout.once('data', r));
     assert.equal(worktreeBusy(p.worktree), true);
     assert.equal(worktreeBusy(p.worktree, { platform: 'linux' }), false, 'outside Windows there is no rename check');
     assert.ok(fs.existsSync(p.worktree), 'the check leaves the worktree in place');

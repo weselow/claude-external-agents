@@ -62,7 +62,7 @@ function canon(p) {
   try { real = fs.realpathSync.native(real); } catch { /* a missing path compares as given */ }
   return process.platform === 'win32' ? real.toLowerCase() : real;
 }
-const samePath = (a, b) => canon(a) === canon(b);
+export const samePath = (a, b) => canon(a) === canon(b);
 
 // A lock function from repoLock(); without one the action runs unlocked (tests, a single process).
 const locked = (lock, fn) => (lock ? lock(fn) : fn());
@@ -195,6 +195,21 @@ function undo(repo, { branch, worktree }, log) {
   return { errors };
 }
 
+/**
+ * What an interrupted submit may have left under the runner's own names (section 12): the default worktree,
+ * registered and on the task branch (<agent>/<task_id>, or the caller's --branch, which stays). A --worktree
+ * from the caller is never the runner's: then nothing. Returns rollbackPrepare input, or null when nothing is left.
+ */
+export function leftoverPrepare({ repo, task_id, agent, branch, worktree, worktrees_root, log }) {
+  if (worktree) return null;
+  const own = path.resolve(defaultWorktree({ repo, task_id, worktrees_root }));
+  const taskBranch = branch ?? `${agent}/${task_id}`;
+  // Both names must match: a pair the runner did not make (another branch in that path) is not touched.
+  const entry = listWorktrees(repo, log).find(w => samePath(w.path, own));
+  if (!entry || entry.branch !== taskBranch) return null;
+  return { branch: taskBranch, worktree: own, created: { branch: !branch, worktree: true } };
+}
+
 /** Undoes what prepareWorktree created (never the caller's branch or worktree). Returns {errors: [text]}. */
 export function rollbackPrepare({ repo, branch, worktree, created, lock, log }) {
   return locked(lock, () => undo(repo, { branch: created.branch && branch, worktree: created.worktree && worktree }, log));
@@ -281,6 +296,12 @@ export function writeDiffs({ cwd, base_sha, from_sha, to_sha, dir, log }) {
     full_patch_path: p('diff.full.patch'), round_patch_path: p('diff.round.patch'), stat_path: p('diff.stat.txt'),
     check_path: p('diff.check.txt'), files_path: p('changed-files.json'),
   };
+}
+
+/** revise --reset (section 4.5): the worktree back to the base; git clean without -x, so ignored files stay. */
+export function resetWorktree({ worktree, base_sha, log }) {
+  run(worktree, ['reset', '-q', '--hard', base_sha], { log });
+  run(worktree, ['clean', '-q', '-f', '-d'], { log });
 }
 
 /** accept --message: a new commit with the tree and the parent of the snapshot (section 4.6). */

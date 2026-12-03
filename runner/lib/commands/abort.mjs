@@ -4,18 +4,11 @@
 // open and a second abort finishes the job), --delete-branch, task aborted. Round snapshots stay.
 import fs from 'node:fs';
 import path from 'node:path';
-import { RunnerError } from '../errors.mjs';
 import { deleteBranch, pinSnapshot, removeWorktree, repoLock, restoreBusyCheck, snapshot, snapshotRef, writeDiffs } from '../git.mjs';
 import { journal, roundDir, taskDir } from '../journal.mjs';
 import { killTree } from '../proc.mjs';
 import { TERMINAL_STATUSES } from '../store.mjs';
-
-function openTask(store, task_id) {
-  const task = store.getTask(task_id);
-  if (!task) throw new RunnerError('not_found', `task ${task_id} not found`);
-  if (task.state !== 'open') throw new RunnerError('task_closed', `task ${task_id} is ${task.state}`);
-  return task;
-}
+import { assertOpen, openTask } from './status.mjs';
 
 // Worker first, so it cannot record an outcome after its CLI dies; then the CLI tree, which may have
 // outlived a dead worker. proc.killTree checks the creation time before it kills a pid.
@@ -64,8 +57,8 @@ function dropBranch(task, opts, lock, log, warnings) {
 
 /** @param {Record<string, any>} opts  parsed keys (runner/lib/cli.mjs) @param {object} ctx  createContext() */
 export async function run(opts, ctx) {
-  const store = ctx.store();
-  const task = openTask(store, opts.task_id);
+  const { store, task } = openTask(ctx, opts.task_id); // no database yet: not_found, nothing created
+  assertOpen(task);
   const last = store.lastRound(task.task_id);
   const active = last && !TERMINAL_STATUSES.has(last.status) ? last : null;
   const log = journal(path.join(taskDir(ctx.stateRoot(), task.task_id), 'runner.log'), { task_id: task.task_id, round: last?.round ?? null, command: 'abort' });

@@ -68,12 +68,11 @@ test('submit: a missing statement file is bad_args before anything is created', 
   assert.equal(fs.existsSync(s.state), false);
 });
 
-test('submit: valid inputs pass validation and reach the part CEA-11 fills', t => {
+test('submit: valid inputs pass validation — model and effort resolved, --disallow allowed for glm', async t => {
+  const { validate } = await import('../lib/commands/submit.mjs');
   const s = submitSetup(t);
-  const r = s.submit('--agent', 'glm', '--disallow', 'Bash', '--effort', 'max');
-  assert.equal(r.code, 1);
-  assert.equal(r.json.error.code, 'internal');
-  assert.match(r.json.error.message, /CEA-11/);
+  const out = await validate({ agent: 'glm', disallow: 'Bash', effort: 'max', statement: s.statement }, { models: () => MODELS, env: {} });
+  assert.deepEqual({ model: out.model, effort: out.effort }, { model: 'acc/GLM-5.4', effort: 'max' });
 });
 
 test('models list: every agent with its default and models; --agent filters', t => {
