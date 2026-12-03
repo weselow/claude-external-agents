@@ -51,12 +51,20 @@ function titleOf(statement) {
   return line ? [...line].slice(0, TITLE_CHARS).join('') : null;
 }
 
+// Options of the task. requested keeps the names the caller gave: reconcile must tell the runner's own
+// branch and worktree from the caller's if submit dies before it records them (section 12).
+function taskOptions(opts) {
+  const options = opts.disallow === undefined ? {} : { disallow: opts.disallow };
+  if (opts.branch || opts.worktree) options.requested = { branch: opts.branch ?? null, worktree: opts.worktree ?? null };
+  return options;
+}
+
 function newTask(opts, ctx, { repo, model, effort, statement }) {
   const cfg = ctx.config();
   return ctx.store().createTask({ task_id: opts.task_id, request_id: opts.request_id, agent: opts.agent, repo, base_ref: opts.base,
     model, effort, title: opts.title ?? titleOf(statement), timeout_sec: opts.timeout ?? cfg.timeout_sec,
     max_rounds: opts.max_rounds ?? cfg.max_rounds, setup: opts.setup ?? null, verify: opts.verify ?? [],
-    options: opts.disallow === undefined ? {} : { disallow: opts.disallow } });
+    options: taskOptions(opts) });
 }
 
 // Undoes what prepare created and leaves the task failed/prepare. Never throws: the error that caused the
@@ -93,6 +101,8 @@ function prepare(ctx, task, opts, statement) {
     const base_sha = resolveBase(task.repo, opts.base, { log });
     prep = prepareWorktree({ repo: task.repo, task_id: task.task_id, agent: task.agent, base_sha, branch: opts.branch,
       worktree: opts.worktree, worktrees_root: ctx.config().worktrees_root, lock, log });
+    // Tests kill submit here to leave an interrupted one: worktree made, nothing recorded (section 13).
+    if (ctx.env.AGENT_TASK_TEST_KILL_AT === 'prepare.worktree') process.kill(process.pid, 'SIGKILL');
     store.updateTask(task.task_id, { base_sha, branch: prep.branch, worktree: prep.worktree,
       options: { ...task.options, worktree_owner: prep.worktree_owner } });
     store.openRound(task.task_id, { request_id: opts.request_id, kind: 'first', after_round: 0 });

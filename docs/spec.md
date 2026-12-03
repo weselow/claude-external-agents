@@ -635,8 +635,16 @@ agent-task revise <task_id> --round <N> --request-id <id> --remarks <файл>
     его дерево. Затем снимок текущего состояния, `failed` с `lost_process`,
     `session_id` из `events.jsonl`, событие в очередь.
 - Тот же срок 120 с — для задачи `open` без раундов: `submit` умер после записи
-  задачи и до раунда 1. Сверка переводит её в `failed` с `reason=prepare`
-  (ветку и worktree, если они остались, не трогает); до срока задача — `wait`.
+  задачи и до раунда 1. Сверка переводит её в `failed` с `reason=prepare` и
+  откатывает подготовку — удаляет то, что runner создал под своими именами:
+  worktree по пути по умолчанию, если он зарегистрирован и стоит на ветке задачи,
+  и ветку `<agent>/<task_id>`. Ветку и worktree, названные вызывающим
+  (`--branch`, `--worktree`), и готовый worktree вызывающего не трогает; имена,
+  которые дал вызывающий, задача хранит с самого начала (`options.requested`).
+  Перевод и откат идут под блокировкой репозитория. Ошибка отката — предупреждение
+  `reconcile.prepare_rollback` в `runner.log` и stderr, задача всё равно
+  `failed`. Так повтор `submit` с тем же `task_id` проходит
+  (`replaced_failed`); до срока задача — `wait`.
 - Изменения, уже сделанные в worktree, не теряются: снимок берётся с текущего
   состояния, `revise` продолжает сессию.
 - Контекст сессии растёт с каждым раундом. Модуль сообщает занятую долю окна,
@@ -679,7 +687,9 @@ agent-task revise <task_id> --round <N> --request-id <id> --remarks <файл>
 `--agent fake` — `bad_args`, а `models list` и `doctor` его не показывают).
 Тесты сокращают сроки сверки переменными `AGENT_TASK_TEST_HEARTBEAT_MS` и
 `AGENT_TASK_TEST_LOST_AFTER_MS`, срок подготовки `submit` —
-`AGENT_TASK_TEST_PREPARE_LIMIT_MS`; без них — 15 с, 120 с и 120 с; опрос `--wait` —
+`AGENT_TASK_TEST_PREPARE_LIMIT_MS`; без них — 15 с, 120 с и 120 с;
+`AGENT_TASK_TEST_KILL_AT=prepare.worktree` убивает `submit` сразу после создания
+worktree, до записи его имён в задачу (прерванный `submit` для проверки сверки); опрос `--wait` —
 `AGENT_TASK_TEST_POLL_MS`, без неё — 2 с. Скрипт — `agents.fake.script`, промпт через stdin или
 аргументом (`agents.fake.prompt`: `stdin` | `arg`).
 

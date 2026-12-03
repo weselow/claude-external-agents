@@ -496,6 +496,85 @@ test('prepare_lost (R1): a submit that died before round 1 — wait within the l
   assert.equal(s.task().reason, null);
 });
 
+// A submit killed by the test hook right after it created the worktree, before the task record names it
+// and before round 1 (AGENT_TASK_TEST_KILL_AT, section 13).
+const KILL_AFTER_WORKTREE = { AGENT_TASK_TEST_KILL_AT: 'prepare.worktree' };
+const PREPARE_LIMIT = { AGENT_TASK_TEST_PREPARE_LIMIT_MS: '1500' };
+async function killedSubmit(s, extra = []) {
+  const { done: ended } = s.start(['submit', '--agent', 'fake', '--base', 'master', '--statement', s.files.statement,
+    '--request-id', 'req-1', '--task-id', ID, ...extra], KILL_AFTER_WORKTREE);
+  const r = await ended;
+  assert.notEqual(r.code, 0, 'the submit was killed');
+  assert.equal(r.stdout, '');
+  assert.equal(s.task().state, 'open');
+  assert.equal(s.row(1), null);
+}
+const ownWorktree = s => path.join(s.dir, 'wt', path.basename(s.repo), ID);
+const hasBranch = (s, b) => git(s.repo, 'branch', '--list', b) !== '';
+const rollbackEntry = s => fs.readFileSync(path.join(s.state, 'tasks', ID, 'runner.log'), 'utf8').trim().split('\n')
+  .map(l => JSON.parse(l)).find(e => e.event === 'reconcile.prepare_rollback');
+async function reconcileLate(s) {
+  await sleep(2000);
+  const st = s.cli(['status', ID], PREPARE_LIMIT);
+  assert.equal(st.code, 0, st.stderr);
+  assert.equal(st.json.task.state, 'failed');
+  assert.equal(s.task().reason, 'prepare');
+}
+
+test('prepare_lost: a submit killed after creating its worktree — reconcile removes its branch and worktree, the same task_id with a new request_id is submitted again', async t => {
+  const s = setup(t);
+  await killedSubmit(s);
+  assert.ok(fs.existsSync(ownWorktree(s)));
+  assert.ok(hasBranch(s, 'fake/' + ID));
+  await reconcileLate(s);
+  assert.equal(fs.existsSync(ownWorktree(s)), false);
+  assert.equal(hasBranch(s, 'fake/' + ID), false);
+  const entry = rollbackEntry(s);
+  assert.equal(entry.branch, 'fake/' + ID);
+  assert.deepEqual(entry.errors, []);
+  s.scenario(done('s1', 'a.txt'));
+  const again = s.cli(['submit', '--agent', 'fake', '--base', 'master', '--statement', s.files.statement,
+    '--request-id', 'req-2', '--task-id', ID], PREPARE_LIMIT);
+  assert.equal(again.code, 0, again.stderr);
+  assert.equal(again.json.replaced_failed, true);
+  assert.equal(again.json.duplicate, false);
+  const r = s.cli(['result', ID, '--wait'], PREPARE_LIMIT);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.json.round.status, 'completed');
+});
+
+test('prepare_lost: the branch named by the caller stays, the worktree under the runner\'s own name goes', async t => {
+  const s = setup(t);
+  await killedSubmit(s, ['--branch', 'feature-x']);
+  await reconcileLate(s);
+  assert.equal(fs.existsSync(ownWorktree(s)), false);
+  assert.ok(hasBranch(s, 'feature-x'));
+  assert.equal(rollbackEntry(s).branch, null);
+});
+
+test('prepare_lost: the caller\'s ready worktree and its branch are not touched', async t => {
+  const s = setup(t);
+  const wt = path.join(s.repo, '.worktrees', ID);
+  git(s.repo, 'worktree', 'add', '-q', '-b', ID, wt, 'master');
+  await killedSubmit(s, ['--worktree', wt]);
+  await reconcileLate(s);
+  assert.ok(fs.existsSync(wt));
+  assert.ok(hasBranch(s, ID));
+  assert.equal(rollbackEntry(s).worktree, null);
+});
+
+test('prepare_lost: a rollback that fails is a warning in runner.log, the task is still failed/prepare', async t => {
+  const s = setup(t);
+  await killedSubmit(s);
+  git(s.repo, 'worktree', 'lock', ownWorktree(s)); // remove --force refuses a locked worktree
+  await reconcileLate(s);
+  assert.ok(fs.existsSync(ownWorktree(s)));
+  const entry = rollbackEntry(s);
+  assert.equal(entry.level, 'warn');
+  assert.ok(entry.errors.length > 0, JSON.stringify(entry));
+  git(s.repo, 'worktree', 'unlock', ownWorktree(s));
+});
+
 test('prepare_lost (R1): nextAction of an open task without rounds past the limit is abort, with the prepare_lost warning', async () => {
   const { nextAction, prepareLostWarnings } = await import('../lib/commands/status.mjs');
   const old = { state: 'open', created_at: new Date(Date.now() - 200_000).toISOString() };

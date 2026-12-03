@@ -564,15 +564,37 @@ export async function reconcile(ctx, store = ctx.store()) {
 }
 
 // A submit that died after the task record and before round 1: failed/prepare, so the same task_id can be
-// submitted again (replaced_failed). Branch and worktree it may have left are not touched here.
+// submitted again (replaced_failed). The repository lock is held from failTask to the end of the rollback,
+// so a new submit of the same task_id cannot create its worktree in between and lose it to this rollback.
 function failLostPrepare(ctx, store, task) {
   if (!prepareLost(task, null, ctx.env)) return;
   const log = journal(path.join(taskDir(ctx.stateRoot(), task.task_id), 'runner.log'), { task_id: task.task_id, round: null, command: ctx.command });
   try {
-    store.failTask(task.task_id, 'prepare');
-    log({ level: 'warn', event: 'reconcile.prepare_lost', created_at: task.created_at, branch: task.branch, worktree: task.worktree });
-  } catch (e) { // another command finished it first (task_closed): nothing left to do
+    git.repoLock(store, task.repo)(() => {
+      store.failTask(task.task_id, 'prepare');
+      log({ level: 'warn', event: 'reconcile.prepare_lost', created_at: task.created_at, branch: task.branch, worktree: task.worktree });
+      rollbackLostPrepare(ctx, task, log);
+    });
+  } catch (e) { // another command finished it first (task_closed) or holds the lock (busy): the next call retries
     log({ level: 'warn', event: 'reconcile.prepare_lost_skipped', message: e.message });
+  }
+}
+
+// Removes the branch and worktree the lost submit made under the runner's own names (git.leftoverPrepare);
+// the caller's names and ready worktree stay. Runs under the caller's lock. Never throws: a failure is a warning.
+function rollbackLostPrepare(ctx, task, log) {
+  const t0 = Date.now();
+  try {
+    const requested = task.options.requested ?? {};
+    const left = git.leftoverPrepare({ repo: task.repo, task_id: task.task_id, agent: task.agent, branch: requested.branch ?? null,
+      worktree: requested.worktree ?? null, worktrees_root: ctx.config().worktrees_root, log });
+    const { errors } = left ? git.rollbackPrepare({ repo: task.repo, ...left, log }) : { errors: [] };
+    log({ level: errors.length ? 'warn' : 'info', event: 'reconcile.prepare_rollback', worktree: left?.worktree ?? null,
+      branch: left?.created.branch ? left.branch : null, errors, duration_ms: Date.now() - t0 });
+    if (errors.length) ctx.stderr?.(`agent-task: rollback of the lost submit ${task.task_id}: ${errors.join('; ')}\n`);
+  } catch (e) {
+    log({ level: 'warn', event: 'reconcile.prepare_rollback', worktree: null, branch: null, errors: [e.message], duration_ms: Date.now() - t0 });
+    ctx.stderr?.(`agent-task: rollback of the lost submit ${task.task_id}: ${e.message}\n`);
   }
 }
 
