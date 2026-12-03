@@ -232,3 +232,89 @@ test('check 18: abort keeps the caller worktree and branch; --delete-branch warn
   assert.ok(fs.existsSync(path.join(s.worktree, 'work.txt')));
   assert.equal(branchSha(s, ID), s.base_sha);
 });
+
+test('check 16: accept is not_found when the snapshot ref is gone or moved; nothing changes', t => {
+  for (const spoil of ['delete', 'move']) {
+    const s = setupTask(t);
+    const ref = snapshotRef(ID, 'r1');
+    if (spoil === 'delete') git(s.repo, 'update-ref', '-d', ref);
+    else git(s.repo, 'update-ref', ref, s.base_sha);
+    const r = cli(s, 'accept', ID);
+    assert.equal(r.code, 4, spoil);
+    assert.equal(r.json.error.code, 'not_found', spoil);
+    assert.equal(branchSha(s), s.base_sha, spoil + ': branch not moved');
+    assert.ok(fs.existsSync(path.join(s.worktree, 'work.txt')), spoil + ': worktree kept');
+    assert.equal(readStore(s, st => st.getTask(ID).state), 'open', spoil);
+  }
+});
+
+// What an interrupted busy check leaves: the worktree renamed to a sibling <worktree>.busy-check-<hex>.
+const leaveBusyCheck = (s, hex = 'deadbeef') => {
+  const left = `${s.worktree}.busy-check-${hex}`;
+  fs.renameSync(s.worktree, left);
+  return left;
+};
+
+test('accept moves a worktree left by an interrupted busy check back and goes on', t => {
+  const s = setupTask(t);
+  const left = leaveBusyCheck(s);
+  const r = cli(s, 'accept', ID, '--keep-worktree');
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(r.json.warnings.map(w => w.code), ['worktree_restored']);
+  assert.equal(fs.existsSync(left), false);
+  assert.equal(git(s.worktree, 'status', '--porcelain'), '', 'branch moved with the index by reset');
+  assert.equal(branchSha(s), s.snap.sha);
+});
+
+test('abort moves a worktree left by an interrupted busy check back, snapshots and removes it', t => {
+  const s = setupTask(t, { round: 'queued' });
+  const left = leaveBusyCheck(s);
+  const r = cli(s, 'abort', ID);
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(r.json.warnings.map(w => w.code), ['worktree_restored']);
+  assert.ok(r.json.snapshot_sha);
+  assert.equal(r.json.worktree_removed, true);
+  assert.equal(fs.existsSync(left), false);
+  assert.equal(fs.existsSync(s.worktree), false);
+});
+
+test('accept and abort refuse two busy-check leftovers, naming them; nothing changes', t => {
+  const s = setupTask(t);
+  const a = leaveBusyCheck(s, 'aaaaaaaa');
+  fs.mkdirSync(s.worktree);
+  const b = leaveBusyCheck(s, 'bbbbbbbb');
+  for (const cmd of ['accept', 'abort']) {
+    const r = cli(s, cmd, ID);
+    assert.equal(r.json.error.code, 'internal', cmd);
+    assert.ok(r.json.error.message.includes(a) && r.json.error.message.includes(b), r.json.error.message);
+    assert.equal(readStore(s, st => st.getTask(ID).state), 'open', cmd);
+  }
+  assert.equal(branchSha(s), s.base_sha);
+});
+
+test('accept with the worktree gone warns worktree_missing', t => {
+  const s = setupTask(t);
+  fs.rmSync(s.worktree, { recursive: true, force: true });
+  const r = cli(s, 'accept', ID);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.json.worktree_removed, false);
+  assert.deepEqual(r.json.warnings.map(w => w.code), ['worktree_missing']);
+  assert.equal(branchSha(s), s.snap.sha);
+});
+
+test('check 17: a second abort after worktree_busy keeps a ref on the cancelled round snapshot', WIN, async t => {
+  const s = setupTask(t, { round: 'running' });
+  const release = await holder(s.worktree);
+  try {
+    assert.equal(cli(s, 'abort', ID).json.error.code, 'worktree_busy');
+  } finally {
+    await release();
+  }
+  const first = readStore(s, st => st.getRound(ID, 1).snapshot_sha);
+  fs.writeFileSync(path.join(s.worktree, 'later.txt'), 'after the first abort\n');
+  const r = cli(s, 'abort', ID);
+  assert.equal(r.code, 0, r.stderr);
+  assert.notEqual(r.json.snapshot_sha, first, 'the second abort snapshots the later state');
+  assert.equal(readStore(s, st => st.getRound(ID, 1).snapshot_sha), first);
+  assert.equal(git(s.repo, 'rev-parse', snapshotRef(ID, 'r1')), first, 'the cancelled round snapshot keeps a ref');
+});

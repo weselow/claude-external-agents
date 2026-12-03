@@ -314,7 +314,7 @@ export function deleteBranch({ repo, branch, lock, log }) {
   });
 }
 
-const HELD = new Set(['EBUSY', 'EPERM', 'EACCES']);
+const BUSY_CHECK = '.busy-check-';
 
 function renameBack(from, to) {
   for (let attempt = 1; ; attempt++) {
@@ -325,25 +325,63 @@ function renameBack(from, to) {
   }
 }
 
+// Windows answers a rename of a held directory with EBUSY (sharing violation) or EPERM (access denied).
+// EACCES is not a process holding the directory, more likely no rights on its parent: not worktree_busy.
+function heldCode(worktree, e) {
+  if (e.code === 'EBUSY' || e.code === 'EPERM') return e.code;
+  if (e.code === 'EACCES') {
+    throw new RunnerError('internal', `cannot rename ${worktree} to check it for processes (EACCES: rights on ${path.dirname(worktree)}?); nothing was changed`);
+  }
+  throw e;
+}
+
+// OS error code of the refused rename when processes hold the worktree, else null. Only on Windows:
+// other OSes rename a directory in use, so the check would find nothing and only leave a window with the worktree renamed.
+function holdCode(worktree, { platform = process.platform, rename = fs.renameSync } = {}) {
+  if (platform !== 'win32') return null;
+  const probe = `${worktree}${BUSY_CHECK}${randomBytes(4).toString('hex')}`;
+  try { rename(worktree, probe); } catch (e) { return heldCode(worktree, e); }
+  renameBack(probe, worktree);
+  return null;
+}
+
 /**
  * Whether processes hold the worktree. Windows refuses to rename a directory that a process has as its
  * cwd or has open, so a rename to a sibling and back answers it without touching the files.
- * Other OSes allow the rename: there the answer is always false.
+ * Other OSes: always false, nothing renamed. opts: {platform, rename} for tests.
  */
-export function worktreeBusy(worktree) {
-  const probe = `${worktree}.busy-check-${randomBytes(4).toString('hex')}`;
-  try { fs.renameSync(worktree, probe); } catch (e) {
-    if (HELD.has(e.code)) return true;
-    throw e;
+export const worktreeBusy = (worktree, opts) => holdCode(worktree, opts) !== null;
+
+export function assertWorktreeFree(worktree, opts) {
+  const code = holdCode(worktree, opts);
+  if (code) {
+    throw new RunnerError('worktree_busy', `processes hold ${worktree} (left by the model?; rename refused with ${code}): stop them and repeat; nothing was changed`);
   }
-  renameBack(probe, worktree);
-  return false;
 }
 
-export function assertWorktreeFree(worktree) {
-  if (worktreeBusy(worktree)) {
-    throw new RunnerError('worktree_busy', `processes hold ${worktree} (left by the model?): stop them and repeat; nothing was changed`);
+/**
+ * Puts back a worktree that an interrupted busy check left as a sibling <worktree>.busy-check-<hex>
+ * (killed runner, failed rename back). Returns a worktree_restored warning, or null when nothing is left.
+ * Several leftovers, or one next to an existing worktree, are not guessed at: internal naming the paths.
+ */
+export function restoreBusyCheck(worktree, log) {
+  const dir = path.dirname(worktree);
+  const prefix = (path.basename(worktree) + BUSY_CHECK).toLowerCase();
+  let names;
+  try { names = fs.readdirSync(dir); } catch (e) { if (e.code === 'ENOENT') return null; throw e; }
+  const left = names.filter(n => n.toLowerCase().startsWith(prefix)).map(n => path.join(dir, n));
+  if (!left.length) return null;
+  if (left.length > 1 || fs.existsSync(worktree)) {
+    throw new RunnerError('internal', `busy checks left ${left.join(', ')} next to ${worktree}: put the right one back as ${worktree} by hand and repeat; nothing was changed`);
   }
+  renameBack(left[0], worktree);
+  log?.({ level: 'warn', event: 'worktree_restored', from: left[0], to: worktree });
+  return { code: 'worktree_restored', message: `${left[0]} (left by an interrupted busy check) moved back to ${worktree}` };
+}
+
+/** Sets ref to sha: the cancelled round snapshot of abort gets its own ref (section 7). */
+export function pinSnapshot({ cwd, ref, sha, log }) {
+  run(cwd, ['update-ref', ref, sha], { log });
 }
 
 /**

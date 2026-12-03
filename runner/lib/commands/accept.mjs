@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { RunnerError } from '../errors.mjs';
-import { assertWorktreeFree, messageCommit, moveBranch, refSha, removeWorktree, repoLock, snapshotRef } from '../git.mjs';
+import { assertWorktreeFree, messageCommit, moveBranch, refSha, removeWorktree, repoLock, restoreBusyCheck, snapshotRef } from '../git.mjs';
 import { journal, taskDir } from '../journal.mjs';
 import { TERMINAL_STATUSES } from '../store.mjs';
 
@@ -42,8 +42,10 @@ export async function run(opts, ctx) {
   const task = openTask(store, opts.task_id);
   const round = pickRound(store, task.task_id, opts.round);
   const log = journal(path.join(taskDir(ctx.stateRoot(), task.task_id), 'runner.log'), { task_id: task.task_id, round: round.round, command: 'accept' });
+  const warnings = [restoreBusyCheck(task.worktree, log)].filter(Boolean);
   const snap = checkedSnapshot(task, round, log);
   const exists = fs.existsSync(task.worktree);
+  if (!exists) warnings.push({ code: 'worktree_missing', message: `${task.worktree} is gone: the branch moved by update-ref, nothing removed` });
   const remove = exists && task.options.worktree_owner !== 'caller' && !opts.keep_worktree;
   if (remove) assertWorktreeFree(task.worktree);
   const commit = opts.message === undefined ? snap.sha
@@ -53,9 +55,9 @@ export async function run(opts, ctx) {
   if (remove) removeWorktree({ repo: task.repo, worktree: task.worktree, ref: snap.ref, snapshot_sha: snap.sha, lock, log });
   store.closeTask(task.task_id, 'accepted');
   log({ event: 'accepted', commit, method: moved.method, worktree_removed: remove });
-  const warnings = exists && moved.method === 'update-ref'
-    ? [{ code: 'head_moved', message: `${task.worktree} is not on ${task.branch}: the branch moved by update-ref, the worktree index did not` }]
-    : [];
+  if (exists && moved.method === 'update-ref') {
+    warnings.push({ code: 'head_moved', message: `${task.worktree} is not on ${task.branch}: the branch moved by update-ref, the worktree index did not` });
+  }
   return { task_id: task.task_id, state: 'accepted', round: round.round, branch: task.branch, commit,
     snapshot_sha: snap.sha, worktree: task.worktree, worktree_removed: remove, warnings };
 }

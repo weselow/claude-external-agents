@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { RunnerError } from '../errors.mjs';
-import { deleteBranch, removeWorktree, repoLock, snapshot, writeDiffs } from '../git.mjs';
+import { deleteBranch, pinSnapshot, removeWorktree, repoLock, restoreBusyCheck, snapshot, snapshotRef, writeDiffs } from '../git.mjs';
 import { journal, roundDir, taskDir } from '../journal.mjs';
 import { killTree } from '../proc.mjs';
 import { TERMINAL_STATUSES } from '../store.mjs';
@@ -26,10 +26,13 @@ function stopProcesses(round, log) {
 }
 
 // The stopped round ends cancelled with the abort snapshot and its diffs, as the worker would leave it.
-// A worker that finished the round first keeps its own outcome and diff files.
-function cancelRound(ctx, task, round, snap) {
+// The snapshot also goes to the round's own ref r<N>: a second abort (after worktree_busy) rewrites
+// .../aborted, and the round snapshot must not be left without a ref for gc. A worker that finished
+// the round first keeps its own outcome, ref and diff files.
+function cancelRound(ctx, task, round, snap, log) {
   const fields = snap ? { snapshot_sha: snap.sha } : {};
   const { changed } = ctx.store().finishRound(task.task_id, round.round, { status: 'cancelled', reason: 'abort', ...fields });
+  if (changed && snap) pinSnapshot({ cwd: task.repo, ref: snapshotRef(task.task_id, `r${round.round}`), sha: snap.sha, log });
   return changed;
 }
 
@@ -66,10 +69,10 @@ export async function run(opts, ctx) {
   const last = store.lastRound(task.task_id);
   const active = last && !TERMINAL_STATUSES.has(last.status) ? last : null;
   const log = journal(path.join(taskDir(ctx.stateRoot(), task.task_id), 'runner.log'), { task_id: task.task_id, round: last?.round ?? null, command: 'abort' });
-  const warnings = [];
+  const warnings = [restoreBusyCheck(task.worktree, log)].filter(Boolean);
   if (active) stopProcesses(active, log);
   const snap = takeSnapshot(ctx, task, log, warnings);
-  const round_cancelled = active ? cancelRound(ctx, task, active, snap) : false;
+  const round_cancelled = active ? cancelRound(ctx, task, active, snap, log) : false;
   if (round_cancelled && snap) writeRoundDiffs(ctx, task, active, snap, log);
   const lock = repoLock(store, task.repo);
   const remove = Boolean(snap) && task.options.worktree_owner !== 'caller';

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  deleteBranch, messageCommit, moveBranch, prepareWorktree, removeWorktree, repoLock, repoRoot, resolveBase,
+  assertWorktreeFree, deleteBranch, messageCommit, moveBranch, prepareWorktree, removeWorktree, repoLock, repoRoot, resolveBase,
   rollbackPrepare, snapshot, snapshotRef, worktreeBusy, writeDiffs,
 } from '../lib/git.mjs';
 import { openStore } from '../lib/store.mjs';
@@ -321,6 +321,7 @@ test('worktreeBusy: a process with its cwd inside holds the worktree', { skip: p
   try {
     await new Promise(r => child.once('spawn', r));
     assert.equal(worktreeBusy(p.worktree), true);
+    assert.equal(worktreeBusy(p.worktree, { platform: 'linux' }), false, 'outside Windows there is no rename check');
     assert.ok(fs.existsSync(p.worktree), 'the check leaves the worktree in place');
   } finally {
     child.kill();
@@ -354,4 +355,22 @@ test('repoLock: waits for the lock of another process, then busy; runs and relea
   } finally {
     store.close();
   }
+});
+
+test('worktreeBusy: outside Windows the worktree is not renamed', t => {
+  const dir = tmpDir(t, 'agent-task-busy-');
+  let renamed = false;
+  assert.equal(worktreeBusy(dir, { platform: 'linux', rename: () => { renamed = true; } }), false);
+  assert.equal(renamed, false);
+});
+
+test('assertWorktreeFree: EBUSY and EPERM are worktree_busy with the OS code; EACCES is not', t => {
+  const dir = tmpDir(t, 'agent-task-busy-');
+  const refuse = code => () => { throw Object.assign(new Error(code + ': refused'), { code }); };
+  for (const code of ['EBUSY', 'EPERM']) {
+    assert.throws(() => assertWorktreeFree(dir, { platform: 'win32', rename: refuse(code) }),
+      e => e.code === 'worktree_busy' && e.message.includes(code));
+  }
+  assert.throws(() => assertWorktreeFree(dir, { platform: 'win32', rename: refuse('EACCES') }),
+    e => e.code === 'internal' && e.message.includes('EACCES') && !/processes hold/.test(e.message));
 });
