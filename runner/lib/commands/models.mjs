@@ -4,9 +4,9 @@ import { notImplemented } from '../errors.mjs';
 
 /** Models of each agent from config/models.json, with the default; --agent narrows to one agent. */
 export async function list(opts, ctx) {
-  if (opts.agent !== undefined) assertAgent(opts.agent);
+  if (opts.agent !== undefined) assertAgent(opts.agent, ctx.env);
   const models = ctx.models();
-  const names = opts.agent !== undefined ? [opts.agent] : agentNames();
+  const names = opts.agent !== undefined ? [opts.agent] : agentNames(ctx.env);
   const agents = Object.fromEntries(names.map(name => [name, {
     default: models[name]?.default ?? null,
     models: models[name]?.models ?? [],

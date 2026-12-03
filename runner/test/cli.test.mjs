@@ -127,9 +127,9 @@ test('e2e: agent-task with no command exits 2 with a JSON error on stdout', () =
   assert.equal(r.stdout.trim().split('\n').length, 1);
 });
 
-test('e2e: a stub command is internal (exit 1) and names the task that fills it', t => {
-  const r = runCli(['status', 'CEA-1'], { env: { AGENT_TASK_STATE_DIR: path.join(tmpDir(t), 's') } });
+test('e2e: a stub command is internal (exit 1) and says it is not implemented yet', t => {
+  const r = runCli(['cancel', 'CEA-1'], { env: { AGENT_TASK_STATE_DIR: path.join(tmpDir(t), 's') } });
   assert.equal(r.code, 1);
   assert.equal(r.json.error.code, 'internal');
-  assert.match(r.json.error.message, /CEA-11/);
+  assert.match(r.json.error.message, /not implemented yet/);
 });

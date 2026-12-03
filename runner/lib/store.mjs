@@ -41,7 +41,8 @@ CREATE TABLE IF NOT EXISTS repo_locks (repo TEXT PRIMARY KEY, owner_pid INTEGER 
 
 const TASK_INSERT = ['task_id', 'request_id', 'agent', 'repo', 'base_ref', 'base_sha', 'branch', 'worktree', 'model',
   'effort', 'title', 'timeout_sec', 'max_rounds', 'setup', 'verify', 'options'];
-const TASK_UPDATE = new Set(['base_sha', 'branch', 'worktree', 'title', 'options']);
+// timeout_sec: revise --timeout sets the limit for its round and the rounds after it (section 4.5).
+const TASK_UPDATE = new Set(['base_sha', 'branch', 'worktree', 'title', 'timeout_sec', 'options']);
 const ROUND_UPDATE = new Set(['worker_pid', 'cli_pid', 'cli_started_at', 'heartbeat_at', 'last_event_at', 'session_id',
   'actual_model', 'exit_code', 'snapshot_sha']);
 const JSON_COLUMNS = { verify: '[]', options: '{}' };
@@ -182,7 +183,8 @@ export class Store {
   /**
    * Opens round N+1 in queued. after_round is the caller's view of the last round (0 before the first).
    * A known request_id returns its round with duplicate=true; otherwise the checks are, in order:
-   * not_found, task_closed, busy (a round is active), stale_round, max_rounds.
+   * not_found, task_closed, busy (a round is active), stale_round, max_rounds, and for kind revise a session
+   * to continue: a last round without session_id is bad_args (section 4.5: only --new-session goes on from it).
    */
   openRound(task_id, { request_id, kind, after_round }) {
     return this.tx(() => {
@@ -195,6 +197,9 @@ export class Store {
       const n = last?.round ?? 0;
       if (after_round !== n) throw new RunnerError('stale_round', `last finished round of ${task_id} is ${n}, not ${after_round}`);
       if (n >= task.max_rounds) throw new RunnerError('max_rounds', `task ${task_id} already has ${n} of ${task.max_rounds} rounds`);
+      if (kind === 'revise' && !last?.session_id) {
+        throw new RunnerError('bad_args', `round ${n} of ${task_id} has no session_id (the agent session did not start): continue with --new-session`);
+      }
       this.db.prepare(`INSERT INTO rounds (task_id, round, request_id, kind, status, created_at)
         VALUES (?, ?, ?, ?, 'queued', ?)`).run(task_id, n + 1, request_id, kind, this.now());
       return { round: this.getRound(task_id, n + 1), duplicate: false };

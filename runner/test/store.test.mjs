@@ -141,7 +141,7 @@ test('store: task transitions only from open; closed tasks are task_closed', t =
   assert.throws(() => store.closeTask('A-1', 'open'), e => e.code === 'internal');
 });
 
-test('store: openRound preconditions — not_found, task_closed, busy, stale_round, max_rounds', t => {
+test('store: openRound preconditions — not_found, task_closed, busy, stale_round, max_rounds, a session for revise', t => {
   const { store } = setup(t);
   assert.throws(() => store.openRound('none', { request_id: 'x', kind: 'first', after_round: 0 }), e => e.code === 'not_found');
   store.createTask({ ...TASK, task_id: 'A-1', max_rounds: 2 });
@@ -150,6 +150,9 @@ test('store: openRound preconditions — not_found, task_closed, busy, stale_rou
   store.startRound('A-1', 1, { worker_pid: 10 });
   store.finishRound('A-1', 1, { status: 'completed' });
   assert.throws(() => store.openRound('A-1', { request_id: 'r2', kind: 'revise', after_round: 0 }), e => e.code === 'stale_round');
+  assert.throws(() => store.openRound('A-1', { request_id: 'r2', kind: 'revise', after_round: 1 }),
+    e => e.code === 'bad_args' && /--new-session/.test(e.message), 'round 1 has no session to continue');
+  store.updateRound('A-1', 1, { session_id: 's-1' });
   const r2 = store.openRound('A-1', { request_id: 'r2', kind: 'revise', after_round: 1 });
   assert.equal(r2.round.round, 2);
   store.finishRound('A-1', 2, { status: 'cancelled' });
@@ -195,7 +198,7 @@ test('store: finishRound writes status and the notification event in one transac
   const { store } = setup(t);
   store.createTask({ ...TASK, task_id: 'A-1' });
   store.openRound('A-1', { request_id: 'r1', kind: 'first', after_round: 0 });
-  const r = store.finishRound('A-1', 1, { status: 'completed', snapshot_sha: 'abc' }, { event_id: 'e-1' });
+  const r = store.finishRound('A-1', 1, { status: 'completed', snapshot_sha: 'abc', session_id: 's-1' }, { event_id: 'e-1' });
   assert.equal(r.event_id, 'e-1');
   assert.deepEqual(store.listEvents('A-1').map(e => ({ ...e })), [
     { event_id: 'e-1', task_id: 'A-1', round: 1, delivery: 'none', attempts: 0, next_attempt_at: null, last_error: null }]);

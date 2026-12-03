@@ -164,6 +164,10 @@ agent-task submit --agent codex|glm --base <ref> --statement <файл> --reques
  "base_ref": "origin/master", "base_sha": "…", "model": "…", "effort": "high", "session_id": null}
 ```
 
+  `replaced_failed` (`true` или `false`) есть в ответе всегда. Повтор
+  `request_id` задачи, которая не подготовилась, — `"round": null`,
+  `"status": "failed"`.
+
 **Ожидание (`--wait`).** Раунд всегда ведёт отдельный отсоединённый worker;
 `--wait` только ждёт его конца, опрашивая хранилище раз в 2 с (опрос делает
 код, а не модель). Поэтому раунд переживает гибель ожидающей команды вместе с
@@ -183,6 +187,12 @@ pid worker и CLI, время старта и последнего событи�
 | `review` | последний раунд `completed` |
 | `revise_or_abort` | последний раунд закончился иначе |
 | `none` | задача `accepted`, `aborted` или `failed` |
+
+Ответ: `task` (поля как в `result`), `rounds` — строки раундов из хранилища,
+у каждой `event` (состояние доставки события или `null`) и `paths` (файлы
+раунда; ещё не записанный — `null`), и `next_action`. `--round` оставляет
+один раунд. Задача открыта, а раундов нет (`submit` ещё готовит раунд 1), —
+`wait`.
 
 ### 4.4 result
 
@@ -217,6 +227,14 @@ pid worker и CLI, время старта и последнего событи�
 Поле, которого модуль не знает, — `null`, а не пропуск. После `accept` и
 `abort` команда работает: артефакты остаются в каталоге состояния.
 
+Сверх примера: `task.base_ref`, `task.title`, `round.kind` и `round.message`
+(пояснение итога от модуля или runner). Счётчики — блок `usage`. Статус и поля
+раунда берутся из хранилища, остальное — из `result.json`. `--include patch`
+встраивает полный patch (база → снимок). Раунд без `result.json` (его закрыли
+`abort` или сверка без worker) собирается из хранилища и файлов diff, отчёт —
+`null`. С `--wait` код 5, если раунд закончился не в `completed`, даже когда
+он закончился до вызова.
+
 ### 4.5 revise
 
 ```
@@ -234,6 +252,9 @@ agent-task revise <task_id> --round <N> --request-id <id> --remarks <файл>
   `--new-session`.
 - Раунд без `session_id` (сессия не успела начаться) продолжается только с
   `--new-session`, иначе `bad_args` с подсказкой.
+- `--timeout` меняет предел задачи: он действует на этот раунд и на следующие.
+- Ошибка до запуска worker (копия замечаний в `r<N>/remarks.md`, `--reset`,
+  запуск) — раунд `failed` с `reason=prepare`, задача остаётся открытой.
 - Ответ — как у `submit`; с `--wait` — как у `result`.
 
 ### 4.6 accept
@@ -244,7 +265,8 @@ agent-task revise <task_id> --round <N> --request-id <id> --remarks <файл>
 - Предусловия: задача `open`, иначе `task_closed`; идёт раунд — `busy`; раунд
   `--round` не закончен — `not_finished`; снимок раунда лежит в
   `refs/agent-task/<task_id>/r<N>` (нет его или он не совпал со `snapshot_sha` раунда —
-  `not_found`).
+  `not_found`). Последний раунд отменён `abort`, который не дошёл до конца
+  (`worktree_busy`), — `task_closed`: принимать нечего, `abort` надо повторить.
 - Коммит для ветки: без `--message` — сам снимок (сообщение
   `agent-task <task_id> r<N>`); с `--message` (поле `message` в `--input`) —
   новый коммит `commit-tree` с деревом и родителем снимка и этим сообщением
@@ -592,6 +614,7 @@ agent-task revise <task_id> --round <N> --request-id <id> --remarks <файл>
 | Ошибка `spawn` | `failed`, `spawn` |
 | Ошибка `--setup` | `failed`, `setup` |
 | Worker пропал | `failed`, `lost_process` |
+| Раунд не подготовлен (`submit`, `revise` до запуска worker) | `failed`, `prepare` |
 
 - **Сверка** при каждом вызове runner, для каждого раунда `queued` или
   `running`:
@@ -645,7 +668,8 @@ agent-task revise <task_id> --round <N> --request-id <id> --remarks <файл>
 только для тестов: известен runner лишь при `AGENT_TASK_TEST_ADAPTERS=1`, иначе
 `--agent fake` — `bad_args`, а `models list` и `doctor` его не показывают).
 Тесты сокращают сроки сверки переменными `AGENT_TASK_TEST_HEARTBEAT_MS` и
-`AGENT_TASK_TEST_LOST_AFTER_MS`; без них — 15 с и 120 с. Скрипт — `agents.fake.script`, промпт через stdin или
+`AGENT_TASK_TEST_LOST_AFTER_MS`; без них — 15 с и 120 с; опрос `--wait` —
+`AGENT_TASK_TEST_POLL_MS`, без неё — 2 с. Скрипт — `agents.fake.script`, промпт через stdin или
 аргументом (`agents.fake.prompt`: `stdin` | `arg`).
 
 ## 14. Проверки первой версии

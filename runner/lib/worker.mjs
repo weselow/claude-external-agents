@@ -146,7 +146,7 @@ function cleanup(r) {
 
 async function execute(r) {
   r.cfg = r.ctx.config();
-  r.adapter = await loadAdapter(r.task.agent);
+  r.adapter = await loadAdapter(r.task.agent, r.ctx.env);
   const cfg = { settings: r.cfg.agents?.[r.task.agent] ?? {}, env: r.ctx.env };
   const rules = await r.adapter.envRules(cfg);
   r.shellEnv = stripEnv(r.ctx.env, [], r.cfg.env_keep).env;
@@ -571,7 +571,7 @@ async function reconcileRound(ctx, store, row) {
   if (row.cli_pid) log('info', 'reconcile.cli_stop', { pid: row.cli_pid, killed: killTree(row.cli_pid, row.cli_started_at) });
   const r = newRun(ctx, task, row, dir, log);
   try { r.cfg = ctx.config(); } catch (e) { log('warn', 'reconcile.config_failed', { message: e.message }); }
-  r.live.session_id = row.session_id ?? await sessionFromEvents(task.agent, dir, log);
+  r.live.session_id = row.session_id ?? await sessionFromEvents(task.agent, ctx.env, dir, log);
   r.outcome = { status: 'failed', reason: 'lost_process', message: `worker lost: ${why}` };
   await conclude(r, { verify: false });
 }
@@ -583,10 +583,10 @@ function lostReason(row, now, lostAfter) {
   return now - Date.parse(row.created_at) > lostAfter ? `worker did not start within ${sec}` : null;
 }
 
-async function sessionFromEvents(agent, dir, log) {
+async function sessionFromEvents(agent, env, dir, log) {
   const file = path.join(dir, 'events.jsonl');
   if (!fs.existsSync(file)) return null;
-  const adapter = await loadAdapter(agent);
+  const adapter = await loadAdapter(agent, env);
   const state = {};
   for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
     if (!line.trim()) continue;

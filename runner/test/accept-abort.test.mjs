@@ -73,6 +73,20 @@ async function holder(cwd) {
 
 const WIN = { skip: process.platform !== 'win32' && 'Windows refuses to rename a held directory; other OSes do not' };
 
+test('accept after an abort that cancelled the last round and stopped on worktree_busy: task_closed, nothing moves (R5 of CEA-9)', t => {
+  const s = setupTask(t, { round: 'running' });
+  const before = branchSha(s);
+  readStore(s, st => st.finishRound(ID, 1, { status: 'cancelled', reason: 'abort' }));
+  const r = cli(s, 'accept', ID);
+  assert.equal(r.code, 3, r.stderr);
+  assert.equal(r.json.error.code, 'task_closed');
+  assert.match(r.json.error.message, /abort/);
+  assert.equal(branchSha(s), before);
+  assert.equal(fs.existsSync(s.worktree), true);
+  assert.equal(readStore(s, st => st.getTask(ID).state), 'open');
+  assert.equal(cli(s, 'accept', ID, '--round', '1').json.error.code, 'task_closed', 'an explicit --round changes nothing');
+});
+
 test('check 16: accept puts the branch on the snapshot and removes the worktree; the snapshot ref stays', t => {
   const s = setupTask(t);
   const r = cli(s, 'accept', ID);

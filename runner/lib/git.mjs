@@ -283,6 +283,12 @@ export function writeDiffs({ cwd, base_sha, from_sha, to_sha, dir, log }) {
   };
 }
 
+/** revise --reset (section 4.5): the worktree back to the base; git clean without -x, so ignored files stay. */
+export function resetWorktree({ worktree, base_sha, log }) {
+  run(worktree, ['reset', '-q', '--hard', base_sha], { log });
+  run(worktree, ['clean', '-q', '-f', '-d'], { log });
+}
+
 /** accept --message: a new commit with the tree and the parent of the snapshot (section 4.6). */
 export function messageCommit({ cwd, snapshot_sha, message, identity, log }) {
   const tree = out(cwd, ['rev-parse', `${snapshot_sha}^{tree}`], { log });

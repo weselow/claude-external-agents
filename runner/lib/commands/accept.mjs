@@ -15,11 +15,19 @@ function openTask(store, task_id) {
   return task;
 }
 
+// abort cancelled the last round, then stopped on worktree_busy: the task is still open, and the round ref holds
+// the abort snapshot ("agent-task <id> aborted"). Nothing to accept: the abort has to be finished.
+function assertNotAborting(task_id, last) {
+  if (last.status !== 'cancelled' || last.reason !== 'abort') return;
+  throw new RunnerError('task_closed', `task ${task_id} is being aborted: abort cancelled round ${last.round} and stopped before the end (worktree_busy?); nothing to accept, repeat abort`);
+}
+
 // The round to accept: --round or the last one. While a round is in progress accept is busy;
 // --round naming that very round is not_finished.
 function pickRound(store, task_id, wanted) {
   const last = store.lastRound(task_id);
   if (!last) throw new RunnerError('not_found', `task ${task_id} has no rounds`);
+  assertNotAborting(task_id, last);
   const round = wanted === undefined ? last : store.getRound(task_id, wanted);
   if (!round) throw new RunnerError('not_found', `round ${wanted} of task ${task_id} not found`);
   if (TERMINAL_STATUSES.has(last.status)) return round;
