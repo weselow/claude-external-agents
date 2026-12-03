@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { limitedSpawn } from '../lib/run-limited.mjs';
+import { spawnSync } from 'node:child_process';
 
 // The strict report schema of section 6, passed to --output-schema.
 const SCHEMA = fileURLToPath(new URL('../../templates/report.schema.json', import.meta.url));
@@ -16,7 +16,8 @@ const DEFAULT_SANDBOX = 'workspace-write';
 const FORBIDDEN = Object.freeze(['--last', '--ephemeral', '--worktree', '--skip-git-repo-check',
   '--dangerously-bypass-approvals-and-sandbox', '--approve-for-me', '--dangerously-bypass-hook-trust', 'danger-full-access']);
 const NPM_SCRIPT = Object.freeze(['node_modules', '@openai', 'codex', 'bin', 'codex.js']);
-// codex.js starts codex.exe; a cold start on Windows takes seconds, a hung one must not hold doctor or a round.
+// A cold start on Windows takes seconds; a hung one must not hold doctor or a round. spawnSync's timeout kills only
+// node running codex.js, not what it started (codex.exe on Windows); the call ends, a stray process may stay.
 // CODEX_PROBE_TIMEOUT_MS in the agent environment overrides the limit (the tests use it).
 const PROBE_TIMEOUT_MS = 30_000;
 const STDERR_TAIL = 2000;
@@ -79,12 +80,13 @@ function probeLimit(env) {
   return Number.isFinite(ms) && ms > 0 ? ms : PROBE_TIMEOUT_MS;
 }
 
-/** Runs the CLI with arguments; {ok, text}: exit 0 and the first output line, or why not. A hung call is stopped with its whole tree. */
+/** Runs the CLI with arguments; {ok, text}: exit 0 and the first output line, or why not. A hung call ends at the limit. */
 function probe(script, args, env) {
   const limit_ms = probeLimit(env);
-  const r = limitedSpawn(script, args, { env, limit_ms });
-  if (r.timed_out) return { ok: false, text: `no answer within ${limit_ms} ms, stopped` };
-  if (r.error) return { ok: false, text: r.error };
+  const r = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env, windowsHide: true, timeout: limit_ms });
+  if (r.error?.code === 'ETIMEDOUT') return { ok: false, text: `no answer within ${limit_ms} ms, stopped` };
+  if (r.error) return { ok: false, text: r.error.message };
+  r.stdout ??= ''; r.stderr ??= '';
   const text = `${r.stdout}\n${r.stderr}`.split(/\r?\n/).map(l => l.trim()).find(Boolean) ?? '';
   return { ok: r.status === 0, text: r.status === 0 ? text : `${text || 'no output'} (exit ${r.status ?? r.signal})` };
 }

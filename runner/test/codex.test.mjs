@@ -5,12 +5,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import * as codex from '../adapters/codex.mjs';
-import { isAlive } from '../lib/proc.mjs';
 import { loadModels, resolveModel } from '../lib/agents.mjs';
 import { mergeConfig, readJsonFile } from '../lib/config.mjs';
 import { openStore } from '../lib/store.mjs';
 import { NASTY, NASTY_NORMALIZED, REPORT } from './fixtures.mjs';
-import { git, pluginCopy, repoRoot, runCli, tmpDir, tmpRepo, until } from './helpers.mjs';
+import { git, pluginCopy, repoRoot, runCli, tmpDir, tmpRepo } from './helpers.mjs';
 
 const FAKE_CODEX = path.join(repoRoot, 'runner', 'test', 'fake-codex.mjs');
 const SCHEMA = path.join(repoRoot, 'templates', 'report.schema.json');
@@ -112,26 +111,21 @@ test('codex doctor: not logged in, a forbidden sandbox, a missing CLI — failed
   assert.equal(none.login.ok, false);
 });
 
-// A hung service call (--version, login status) must end with its whole tree: codex.js leaves codex.exe behind.
-async function hangs(t, on) {
-  const pid_file = path.join(tmpDir(t), 'grandchild.pid');
-  const env = { CODEX_CLI_PATH: FAKE_CODEX, CODEX_PROBE_TIMEOUT_MS: '1500', AGENT_FAKE_SCENARIO: withScenario(t, { hang: { on, pid_file } }) };
+// A hung service call (--version, login status) ends at the limit instead of holding doctor or a round.
+function hangs(t, on) {
+  const env = { CODEX_CLI_PATH: FAKE_CODEX, CODEX_PROBE_TIMEOUT_MS: '1500', AGENT_FAKE_SCENARIO: withScenario(t, { hang: { on } }) };
   const started = Date.now();
   const result = on === 'version' ? codex.resolveCli({ env }) : codex.doctor({ env });
   assert.ok(Date.now() - started < 15_000, 'the limit ends the call');
-  assert.ok(fs.existsSync(pid_file), 'the fake CLI started its child');
-  const grandchild = Number(fs.readFileSync(pid_file, 'utf8'));
-  t.after(() => { try { process.kill(grandchild, 'SIGKILL'); } catch { /* already gone */ } });
-  assert.ok(await until(() => !isAlive(grandchild), 5000), 'the grandchild is gone too');
   return result;
 }
 
-test('codex resolveCli: a hung --version ends at the limit with its whole tree; the version is unknown', async t => {
-  assert.equal((await hangs(t, 'version')).version, null);
+test('codex resolveCli: a hung --version ends at the limit; the version is unknown', t => {
+  assert.equal(hangs(t, 'version').version, null);
 });
 
-test('codex doctor: a hung login status ends at the limit with its whole tree; the check fails', async t => {
-  const login = (await hangs(t, 'login')).find(c => c.name === 'login');
+test('codex doctor: a hung login status ends at the limit; the check fails', t => {
+  const login = hangs(t, 'login').find(c => c.name === 'login');
   assert.equal(login.ok, false);
   assert.match(login.detail, /no answer within 1500 ms/);
 });
