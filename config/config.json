@@ -1,0 +1,14 @@
+{
+  "worktrees_root": null,
+  "timeout_sec": 3600,
+  "stall_timeout_sec": 0,
+  "verify_timeout_sec": 900,
+  "max_rounds": 5,
+  "env_keep": [],
+  "git_identity": { "name": "agent-task", "email": "agent-task@localhost" },
+  "agents": {
+    "codex": { "sandbox": "workspace-write", "ignore_user_config": false },
+    "glm": { "max_inline_prompt_chars": 30000 }
+  },
+  "notify": null
+}

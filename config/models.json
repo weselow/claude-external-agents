@@ -1,0 +1,38 @@
+{
+  "codex": {
+    "default": null,
+    "models": []
+  },
+  "glm": {
+    "default": "account:zai-individual-coding-plan/GLM-5.4",
+    "models": [
+      {
+        "id": "account:zai-individual-coding-plan/GLM-5.4",
+        "title": "GLM-5.4",
+        "aliases": ["glm-5.4"],
+        "reasoning_levels": ["low", "high", "max"],
+        "default_level": "high",
+        "enabled": true,
+        "verified": "2026-12-03, standalone"
+      },
+      {
+        "id": "account:zai-individual-coding-plan/GLM-5.3-Flash",
+        "title": "GLM-5.3 Flash",
+        "aliases": ["glm-5.3-flash", "flash"],
+        "reasoning_levels": ["low", "high", "max"],
+        "default_level": "high",
+        "enabled": true,
+        "verified": "2026-12-03, standalone"
+      },
+      {
+        "id": "account:zai-individual-coding-plan/GLM-5.3",
+        "title": "GLM-5.3",
+        "aliases": ["glm-5.3"],
+        "reasoning_levels": ["low", "high", "max"],
+        "default_level": "high",
+        "enabled": true,
+        "verified": null
+      }
+    ]
+  }
+}
