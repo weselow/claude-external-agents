@@ -1,8 +1,8 @@
 # Соглашения проекта
 
-Проект — заготовка плагина Claude Code. Рабочего кода почти нет: только
-`tools/zcli/zcli.mjs` (121 строка). Остальное — техзадания и заметки.
-Соглашения ниже взяты из этого файла и из `docs/decisions.md`; пополнять по мере
+Проект — плагин Claude Code `external-agents`: runner на Node (`runner/`), навык
+`agent-task` и обёртка zcode (`tools/zcli/`). Соглашения ниже взяты из
+`tools/zcli/zcli.mjs`, `runner/` и `docs/decisions.md`; пополнять по мере
 появления кода.
 
 ## Задачи
@@ -16,33 +16,39 @@
 - Плагин описан в `.claude-plugin/plugin.json` и `marketplace.json` (репозиторий
   сам себе источник плагина).
 
-## Устройство (задумано, см. `README.md`, `docs/decisions.md`)
+## Устройство (см. `README.md`, `docs/decisions.md`)
 - Один навык `agent-task` на всех исполнителей; оркестратор видит одну команду
   `agent-task submit|status|result|revise|accept|abort`.
-- Runner — отдельная команда с JSON на входе и выходе; общая часть + модуль на
-  исполнителя в `runner/adapters/` (Codex, zcode/GLM).
+- Runner — отдельная команда с JSON на входе и выходе: `runner/agent-task.mjs`
+  (на Windows — `agent-task.cmd`), общая часть в `runner/lib/` (`commands/` — по
+  файлу на команду), модуль на исполнителя в `runner/adapters/` (`codex`, `glm`,
+  общее — `interface`; `fake` — только для тестов).
 - Состояние runner — SQLite вне плагина: `%LOCALAPPDATA%\agent-task`
   (`AGENT_TASK_STATE_DIR`); настройки пользователя — `config.json` там же,
   умолчания — `config/config.json` плагина (`docs/decisions.md`, п. 11, 16).
 - Ветку и путь worktree задаёт вызывающий; свои имена — только если не передал.
 - Синтаксис CLI исполнителей живёт в `docs/agents/*.md` и в контекст оркестратора
-  не попадает: оркестратору — только `SKILL.md` и `docs/model-guide.md`.
+  не попадает: оркестратору — только `skills/agent-task/SKILL.md` (до 6000 знаков)
+  и `docs/model-guide.md`. Полный контракт команд — `docs/spec.md`, для разработчика runner.
 
 ## Структура
 ```
-.claude-plugin/     описание плагина
-skills/agent-task/  навык (пусто)
-runner/adapters/    модули исполнителей (пусто)
-config/             models.json по исполнителям (пусто)
-templates/          шаблоны промптов, схема отчёта (пусто)
+.claude-plugin/     описание плагина (plugin.json, marketplace.json)
+skills/agent-task/  SKILL.md — всё, что читает оркестратор
+runner/             agent-task.mjs и .cmd; lib/ — общая часть; adapters/ — codex, glm, interface,
+                    fake (только для тестов); test/ — тесты
+config/             config.json (умолчания), models.json (модели по исполнителям)
+templates/          шаблоны промптов раунда, report.schema.json
 tools/zcli/         готовая обёртка zcode: zcli.mjs, zcli.cmd, models.json
 docs/agents/        техзадания: запуск Codex и GLM
+docs/spec.md        контракт команд runner — для разработчика runner
 docs/model-guide.md краткая справка «какой модели что поручать» (цель — 2–3 тыс. знаков)
 docs/notes/         заметки о задачах, отданных моделям (ГГГГ-ММ-ДД-<исполнитель>-<модель>-<коротко>.md)
 docs/sources/       исходные материалы (архив оценок 1c-oko и др.) — только читать
 docs/decisions.md   принятые решения
 docs/plan.md        исходный план эпика «agent-task, версия 1»
 ```
+Состояние runner (SQLite, журналы, снимки) — вне репозитория и плагина, см. «Устройство».
 
 ## Приёмы из `tools/zcli/zcli.mjs`
 - Имена файлов — kebab-case/строчные; функции — camelCase глаголом
@@ -63,9 +69,11 @@ docs/plan.md        исходный план эпика «agent-task, верс�
 
 ## Тесты
 - Встроенный `node:test` и `node:assert/strict`, без сторонних библиотек.
-  Запуск — `node --test`.
-- Тестов пока нет. Первые — тесты на приёмку из техзаданий (`docs/agents/*.md`,
-  раздел «Приёмка первой версии»).
+  Запуск — `node --test "runner/test/*.test.mjs"` (кавычки нужны: оболочка
+  Windows сама шаблон не раскрывает). Тесты гоняют runner на поддельном
+  исполнителе (`runner/adapters/fake.mjs`, `runner/test/fake-cli.mjs`), не на живых Codex и GLM.
+- Новая правка — сначала тест, который падает без неё. `skill.test.mjs` проверяет
+  `SKILL.md`: размер, ключи команд, что примеры запускаются как написаны.
 
 ## Нельзя
 - Учётные данные и состояние в репозитории: `state/`, `*.secret`,

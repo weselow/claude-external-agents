@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { COMMANDS } from '../lib/cli.mjs';
 import { mergeConfig, readJsonFile } from '../lib/config.mjs';
 import { isAlive } from '../lib/proc.mjs';
 import { openStore } from '../lib/store.mjs';
@@ -125,6 +126,26 @@ test('SKILL.md: no executor CLI syntax (decision 3)', () => {
   for (const re of [/\bcodex exec\b/i, /\bzcode\b/i, /output-schema/, /--attach\b/, /--json\b/, /\bresume\b/]) {
     assert.doesNotMatch(text, re);
   }
+});
+
+test('SKILL.md: names every key of the orchestrator commands', () => {
+  const text = readSkill();
+  const missing = [];
+  for (const name of ['submit', 'status', 'result', 'revise', 'accept', 'abort', 'list']) {
+    for (const key of Object.keys(COMMANDS[name].flags)) {
+      const flag = '--' + key.replaceAll('_', '-');
+      if (!text.includes(flag)) missing.push(name + ' ' + flag);
+    }
+  }
+  assert.deepEqual(missing, [], 'keys the skill does not name');
+});
+
+test('SKILL.md: advises --repo only for the commands that take it', () => {
+  const taking = Object.keys(COMMANDS).filter(c => 'repo' in (COMMANDS[c].flags ?? {}));
+  assert.deepEqual(taking.sort(), ['list', 'submit']);
+  const sentences = readSkill().split(/(?<=\.)\s/).filter(s => s.includes('--repo'));
+  assert.ok(sentences.length > 0);
+  for (const s of sentences) assert.match(s, /`submit` и `list`|`list` и `submit`|^- `list|--repo <путь>\]/, 'unscoped --repo advice: ' + s);
 });
 
 test('SKILL.md: every plugin path it names exists', () => {

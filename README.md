@@ -4,8 +4,7 @@
 один навык `agent-task`: поручить задачу стороннему агенту — Codex, GLM, потом
 другим, — дождаться результата, проверить его и вернуть на доработку или принять.
 
-Пока это заготовка: кода нет, есть техзадания и заметки. Что делать дальше —
-[docs/plan.md](docs/plan.md).
+Runner, навык и модули Codex и GLM есть; решения — [docs/decisions.md](docs/decisions.md), контракт команд — [docs/spec.md](docs/spec.md), исходный план — [docs/plan.md](docs/plan.md).
 
 ## Как это устроено
 
@@ -13,7 +12,7 @@
   `agent-task submit --agent codex|glm --model … --statement задача.md`.
   Чем запуск Codex отличается от запуска GLM, знает только runner.
 - **Runner** — программа на Node: общая часть (задачи, раунды, worktree, снимки,
-  diff, отчёт, состояние в SQLite) и по модулю на исполнителя в `runner/adapters/`.
+  diff, отчёт) и по модулю на исполнителя в `runner/adapters/`. Состояние (SQLite, журналы, снимки) лежит вне плагина и репозитория: `%LOCALAPPDATA%\agent-task`, меняется через `AGENT_TASK_STATE_DIR`.
 - **Каждая задача — своя ветка и свой worktree** (вторая рабочая копия
   репозитория). Ветку и путь задаёт тот, кто ставит задачу.
 - **Справка о моделях** — `docs/model-guide.md`, одна короткая страница «кому что
@@ -25,12 +24,13 @@
 |---|---|
 | `.claude-plugin/` | описание плагина; репозиторий сам себе источник плагина |
 | `skills/agent-task/` | навык `SKILL.md` — всё, что читает оркестратор; в Claude Code — `external-agents:agent-task` |
-| `runner/` | runner, `adapters/` — модули исполнителей — пока пусто |
-| `config/` | `models.json` по исполнителям — пока пусто |
-| `templates/` | шаблоны промптов и схема отчёта — пока пусто |
+| `runner/` | `agent-task.mjs` — вход runner; `lib/` — общая часть; `adapters/` — `codex`, `glm`, `interface` и `fake` (только для тестов); `test/` — тесты: `node --test "runner/test/*.test.mjs"` |
+| `config/` | `config.json` — умолчания; `models.json` — модели по исполнителям |
+| `templates/` | шаблоны промптов раунда и схема отчёта |
 | `tools/zcli/` | готовая обёртка для zcode: свой вход и выбор модели на запуск |
 | `docs/agents/` | техзадания: как запускать Codex и GLM (проверенные факты CLI) |
 | `docs/model-guide.md` | краткая справка: какой модели какие задачи |
 | `docs/notes/` | наши заметки: как модель справилась с реальной задачей |
 | `docs/sources/` | исходные материалы для справки: архив оценок из 1c-oko и др. |
+| `docs/spec.md` | контракт команд runner — для разработчика |
 | `docs/decisions.md` | принятые решения и почему |
