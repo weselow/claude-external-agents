@@ -35,7 +35,8 @@
 ```
 .claude-plugin/     описание плагина (plugin.json, marketplace.json)
 skills/agent-task/  SKILL.md — всё, что читает оркестратор
-runner/             agent-task.mjs и .cmd; lib/ — общая часть; adapters/ — codex, glm, interface,
+runner/             agent-task.mjs и .cmd; lib/ — общая часть; adapters/ — codex, glm, common (общее
+                    для модулей: окружение, проба CLI, длина командной строки), interface,
                     fake (только для тестов); test/ — тесты
 config/             config.json (умолчания), models.json (модели по исполнителям)
 templates/          шаблоны промптов раунда, report.schema.json
@@ -65,7 +66,7 @@ docs/plan.md        исходный план эпика «agent-task, верс�
 - Комментарии в коде — по-английски, объясняют «почему». Это исключение из
   `communication-style.md`: русский — для чата, задач, документов и коммитов.
 - Настройки моделей — JSON рядом со скриптом (`models.json`: `id`, `aliases`,
-  `reasoning_levels`, `default_level`, `enabled`, `verified`).
+  `reasoning_levels`, `default_level`, `enabled`, `verified`; `note` — пометка, например почему модель выключена).
 
 ## Тесты
 - Встроенный `node:test` и `node:assert/strict`, без сторонних библиотек.

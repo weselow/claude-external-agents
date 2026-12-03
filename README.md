@@ -24,7 +24,7 @@ Runner, навык и модули Codex и GLM есть; решения — [do
 |---|---|
 | `.claude-plugin/` | описание плагина; репозиторий сам себе источник плагина |
 | `skills/agent-task/` | навык `SKILL.md` — всё, что читает оркестратор; в Claude Code — `external-agents:agent-task` |
-| `runner/` | `agent-task.mjs` — вход runner; `lib/` — общая часть; `adapters/` — `codex`, `glm`, `interface` и `fake` (только для тестов); `test/` — тесты: `node --test "runner/test/*.test.mjs"` |
+| `runner/` | `agent-task.mjs` — вход runner; `lib/` — общая часть; `adapters/` — `codex`, `glm`, `common` (общее для модулей: окружение, проба CLI, длина командной строки), `interface` и `fake` (только для тестов); `test/` — тесты: `node --test "runner/test/*.test.mjs"` |
 | `config/` | `config.json` — умолчания; `models.json` — модели по исполнителям |
 | `templates/` | шаблоны промптов раунда и схема отчёта |
 | `tools/zcli/` | готовая обёртка для zcode: свой вход и выбор модели на запуск |

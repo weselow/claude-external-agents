@@ -16,7 +16,7 @@ const SCHEMA = path.join(repoRoot, 'templates', 'report.schema.json');
 const DEFAULTS = readJsonFile(path.join(repoRoot, 'config', 'config.json'));
 const SHIPPED_MODELS = loadModels(path.join(repoRoot, 'config', 'models.json'));
 const THREAD = '0199a213-81c0-7800-8aa1-bbab2a035a53';
-const MODEL = 'gpt-6.2-sol';
+const MODEL = 'gpt-6-sol';
 const FORBIDDEN = ['--last', '--ephemeral', '--worktree', '--skip-git-repo-check', '--dangerously-bypass-approvals-and-sandbox',
   'danger-full-access', '--approve-for-me', '--dangerously-bypass-hook-trust', '-a', '--ask-for-approval', '-C', '--cd'];
 
@@ -93,7 +93,7 @@ test('codex resolveCli: then %APPDATA%\\npm\\node_modules\\@openai\\codex\\bin\\
 test('codex doctor: version, login status, sandbox setting and report schema', t => {
   const env = { CODEX_CLI_PATH: FAKE_CODEX, AGENT_FAKE_SCENARIO: withScenario(t, {}) };
   const checks = codex.doctor({ settings: { sandbox: 'workspace-write' }, env });
-  assert.deepEqual(checks.map(c => [c.name, c.ok]), [['cli', true], ['login', true], ['sandbox', true], ['report_schema', true]]);
+  assert.deepEqual(checks.map(c => [c.name, c.ok]), [['cli', true], ['login', true], ['sandbox', true], ['sandbox_run', true], ['report_schema', true]]);
   assert.match(checks[0].detail, /codex-cli 0\.160\.0/);
   assert.equal(checks[1].detail, 'Logged in using ChatGPT');
 });
@@ -109,6 +109,43 @@ test('codex doctor: not logged in, a forbidden sandbox, a missing CLI — failed
   const none = byName(codex.doctor({ settings: {}, env: { CODEX_CLI_PATH: path.join(tmpDir(t), 'nope.js') } }));
   assert.equal(none.cli.ok, false);
   assert.equal(none.login.ok, false);
+  assert.equal(none.sandbox_run.ok, false);
+  assert.match(none.sandbox_run.detail, /skipped: no codex CLI/);
+});
+
+// CEA-13, check 29: the Windows sandbox of codex is tried without a model: `codex sandbox -- cmd /c exit 0`.
+const WINDOWS = { skip: process.platform !== 'win32' && 'the sandbox probe runs on Windows only' };
+const LOCK_FAILED = 'windows sandbox failed: helper_sandbox_lock_failed: SetNamedSecurityInfoW failed: 5';
+const sandboxCheck = (t, scenario, extraEnv = {}) => codex.doctor({ settings: {}, env: { CODEX_CLI_PATH: FAKE_CODEX, ...extraEnv,
+  AGENT_FAKE_SCENARIO: withScenario(t, scenario) } }).find(c => c.name === 'sandbox_run');
+
+test('check 29, codex doctor: sandbox_run runs `sandbox -- cmd /c exit 0` and passes when the command runs', WINDOWS, t => {
+  const service_record = path.join(tmpDir(t), 'service.jsonl');
+  const check = sandboxCheck(t, { service_record });
+  assert.equal(check.ok, true, check.detail);
+  const calls = fs.readFileSync(service_record, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+  assert.deepEqual(calls.find(a => a[0] === 'sandbox'), ['sandbox', '--', 'cmd', '/c', 'exit', '0']);
+});
+
+test('check 29, codex doctor: a sandbox that cannot start commands fails the check, with the way to repair it', WINDOWS, t => {
+  const check = sandboxCheck(t, { sandbox: { text: LOCK_FAILED, exit: 1 } });
+  assert.equal(check.ok, false);
+  assert.ok(check.detail.includes(LOCK_FAILED), check.detail);
+  assert.match(check.detail, /\.sandbox-bin/);
+  assert.match(check.detail, /Administrators/);
+  assert.match(check.detail, /rename/);
+});
+
+test('check 29, codex doctor: a hung sandbox probe ends at the limit; the check fails', WINDOWS, t => {
+  const check = sandboxCheck(t, { hang: { on: 'sandbox' } }, { CODEX_PROBE_TIMEOUT_MS: '1500' });
+  assert.equal(check.ok, false);
+  assert.match(check.detail, /no answer within 1500 ms/);
+});
+
+test('check 29, codex doctor: elsewhere than on Windows the probe is skipped, and passes', { skip: process.platform === 'win32' && 'checked on the other systems' }, t => {
+  const check = sandboxCheck(t, { sandbox: { text: LOCK_FAILED, exit: 1 } });
+  assert.equal(check.ok, true);
+  assert.match(check.detail, /skipped/);
 });
 
 // A hung service call (--version, login status) ends at the limit instead of holding doctor or a round.
@@ -246,6 +283,54 @@ test('codex parseLine: turn.failed and an error event are a failed outcome; unkn
   for (const l of ['not json', '[]', 'null', JSON.stringify({ type: 'item.started', item: { type: 'command_execution' } }), JSON.stringify({ type: 'item.completed', item: { type: 'reasoning', text: 'x' } })]) {
     assert.equal(codex.parseLine(l, {}), null, l);
   }
+});
+
+// CEA-13, check 26 (live run 2026-12-04): the model of the config was not available for the account.
+const NOT_FOUND = JSON.stringify({ type: 'error', status: 400, error: { type: 'invalid_request_error', code: 'model_not_found',
+  message: 'The model \x60gpt-6.2-sol\x60 does not exist or you do not have access to it.' } });
+const NOT_IN_CATALOG = 'unexpected status 400 Bad Request: {"detail":"The \'gpt-6.2-sol\' model is not supported when using Codex with a ChatGPT account.",'
+  + '"code":"model_not_in_accessible_catalog"}';
+
+test('check 26, codex parseLine: model_not_found and model_not_in_accessible_catalog are model_unavailable, with a hint', () => {
+  for (const [type, body] of [['error', { message: NOT_FOUND }], ['error', { message: NOT_IN_CATALOG }], ['turn.failed', { error: { message: NOT_FOUND } }]]) {
+    const { outcome } = codex.parseLine(JSON.stringify({ type, ...body }), {});
+    assert.deepEqual([outcome.status, outcome.reason], ['failed', 'model_unavailable'], type);
+    assert.ok(outcome.message.includes('model_'), 'the CLI text stays: ' + outcome.message);
+    assert.match(outcome.message, /models list --agent codex/);
+    assert.match(outcome.message, /--model/);
+  }
+});
+
+test('check 26, codex finish: model_unavailable whatever the exit code; any other error stays turn_failed', t => {
+  for (const exit_code of [0, 1]) {
+    const o = finishWith(t, { lines: [ev.thread(), { print: { type: 'error', message: NOT_FOUND } }, { print: { type: 'turn.failed', error: { message: NOT_FOUND } } }], exit_code });
+    assert.deepEqual([o.status, o.reason, o.session_id], ['failed', 'model_unavailable', THREAD]);
+    assert.ok(o.message.includes('does not exist or you do not have access'));
+    assert.equal(o.message.split('models list').length, 2, 'the hint once, not once per event');
+  }
+  const other = finishWith(t, { lines: [ev.thread(), ev.failed('model overloaded, try later')] });
+  assert.equal(other.reason, 'turn_failed');
+  assert.equal(other.message, 'model overloaded, try later');
+});
+
+// CEA-13, check 28: ~/.codex/.sandbox-bin owned by Administrators, no command of the model starts (live run 2026-12-04).
+const lockFailed = (item = {}) => ({ print: { type: 'item.completed', item: { id: 'item_1', type: 'command_execution', command: 'pwsh -c ls', exit_code: -1,
+  aggregated_output: 'helper_sandbox_lock_failed: SetNamedSecurityInfoW failed: 5', status: 'failed', ...item } } });
+
+test('check 28, codex parseLine: helper_sandbox_lock_failed in the output of a command is the warning sandbox_broken, once', () => {
+  const state = {};
+  const first = codex.parseLine(line(lockFailed()), state);
+  assert.equal(first.warnings.length, 1);
+  assert.equal(first.warnings[0].code, 'sandbox_broken');
+  assert.match(first.warnings[0].message, /\.sandbox-bin/);
+  assert.match(first.warnings[0].message, /doctor --agent codex/);
+  assert.equal(codex.parseLine(line(lockFailed()), state), null, 'a second failing command adds nothing');
+});
+
+test('check 28, codex parseLine: the same words in a command line or in the model\'s own text are no warning', () => {
+  assert.equal(codex.parseLine(line(lockFailed({ command: 'rg helper_sandbox_lock_failed src', aggregated_output: 'ok' })), {}), null);
+  const said = codex.parseLine(line(ev.message('Нашёл helper_sandbox_lock_failed в журнале')), {});
+  assert.deepEqual(said, { final_text: 'Нашёл helper_sandbox_lock_failed в журнале' });
 });
 
 function finishWith(t, { lines = [], exit_code = 0, signal = null, stderr = '', lastMessage } = {}) {
@@ -394,18 +479,49 @@ test('codex through the worker: turn.failed and a failing CLI end the round as f
   assert.match(s.result(2).message, /unexpected argument/);
 });
 
+test('check 26 through the worker: an unavailable model ends the round as failed/model_unavailable with the hint', t => {
+  const s = setup(t, { statement: 'x' });
+  s.scenario([ev.thread(), { print: { type: 'error', message: NOT_FOUND } }, ev.failed(NOT_FOUND), { exit: 1 }]);
+  s.worker(s.open());
+  const res = s.result(1);
+  assert.deepEqual([res.status, res.reason, res.session_id], ['failed', 'model_unavailable', THREAD]);
+  assert.match(res.message, /models list --agent codex/);
+  assert.equal(s.store.getRound('CEA-C', 1).reason, 'model_unavailable');
+});
+
+test('check 28 through the worker: a broken sandbox is a warning of the round, the round itself is judged by the CLI', t => {
+  const s = setup(t, { statement: 'x' });
+  s.scenario([ev.thread(), lockFailed(), ev.message(reportJson(REPORT)), { last_message: reportJson() }, ev.completed()]);
+  s.worker(s.open());
+  const res = s.result(1);
+  assert.equal(res.status, 'completed');
+  assert.deepEqual(res.warnings.filter(w => w.code === 'sandbox_broken').map(w => w.code), ['sandbox_broken']);
+});
+
 // ---- check 20 with the shipped config/models.json ----
 
-test('codex models: the shipped section resolves; every model unverified, levels from codex models_cache', () => {
+test('codex models: the shipped section resolves; levels from codex models_cache', () => {
   const section = SHIPPED_MODELS.codex;
   assert.ok(section.models.length > 0);
-  assert.deepEqual(resolveModel(SHIPPED_MODELS, 'codex', {}), { model: MODEL, effort: 'high' });
   for (const m of section.models) {
-    assert.equal(m.verified, false, m.id);
     assert.ok(m.reasoning_levels.includes(m.default_level), m.id);
     assert.equal(m.reasoning_levels.includes('minimal'), false, m.id);
   }
   assert.equal(resolveModel(SHIPPED_MODELS, 'codex', { model: 'gpt-6-sol', effort: 'xhigh' }).model, 'gpt-6-sol');
+});
+
+// CEA-13: gpt-6.2-sol answered model_not_found on a ChatGPT account; the live run of 2026-12-04 verified gpt-6-sol.
+test('codex models: the default is gpt-6-sol (verified live), gpt-6.1-sol is enabled unverified, gpt-6.2-sol is off with a note', () => {
+  const byId = Object.fromEntries(SHIPPED_MODELS.codex.models.map(m => [m.id, m]));
+  assert.equal(SHIPPED_MODELS.codex.default, 'gpt-6-sol');
+  assert.deepEqual(resolveModel(SHIPPED_MODELS, 'codex', {}), { model: 'gpt-6-sol', effort: 'high' });
+  assert.match(byId['gpt-6-sol'].verified, /^2026-12-04/);
+  assert.deepEqual([byId['gpt-6.1-sol'].enabled, byId['gpt-6.1-sol'].verified], [true, false]);
+  assert.equal(byId['gpt-6.2-sol'].enabled, false);
+  assert.match(byId['gpt-6.2-sol'].note, /model_not_found/);
+  assert.deepEqual(resolveModel(SHIPPED_MODELS, 'codex', { model: 'gpt-6.1-sol' }), { model: 'gpt-6.1-sol', effort: 'high' });
+  assert.throws(() => resolveModel(SHIPPED_MODELS, 'codex', { model: 'gpt-6.2-sol' }), e => e.code === 'bad_args' && /disabled/.test(e.message));
+  assert.equal(resolveModel(SHIPPED_MODELS, 'codex', { model: 'sol' }).model, 'gpt-6-sol', 'the short name belongs to the model that works');
 });
 
 function submitCodex(t, args, models) {

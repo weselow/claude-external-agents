@@ -329,10 +329,12 @@ agent-task revise <task_id> --round <N> --request-id <id> --remarks <файл>
 | `models list [--agent <a>]` | Модели из `config/models.json` и модель по умолчанию | обязательна |
 | `models probe --agent <a> <id>` | Пробный запуск: запрошенная и фактическая модель (тратит токены) | по готовности |
 | `models refresh --agent <a>` | Перестраивает список по каталогу CLI (около 40 тыс. токенов) и предлагает сохранить его в `config/models.json`; у модуля без каталога — `unsupported_option` | по готовности, `glm` |
-| `doctor [--agent <a>]` | Версии Node, Git и CLI, вход в аккаунт, пути конфигов, доступ к каталогу состояния | обязательна |
-| `list [--active\|--all] [--repo <путь>]` | Задачи и их состояния | по готовности |
+| `doctor [--agent <a>]` | Версии Node, Git и CLI, вход в аккаунт, пути конфигов, доступ к каталогу состояния; у `codex` на Windows — запуск команды в песочнице без модели (`codex sandbox -- cmd /c exit 0`), сбой — проверка `sandbox_run` не пройдена с подсказкой | обязательна |
+| `list [--active\|--all] [--repo <путь>]` | Задачи репозитория и их состояния | сделана |
 
 Состав первой версии решён (вопрос 9).
+
+**`list`.** Репозиторий — `--repo` или тот, в котором стоит текущая папка (как у `submit`: подпапка и связанный worktree дают основной репозиторий); не репозиторий — `bad_args`. Без ключей и с `--active` — задачи в состоянии `open`; `--all` — все состояния, `--active` с `--all` вместе — `bad_args`. Ответ: `{"ok": true, "repo": …, "filter": "active"|"all", "tasks": […]}`, задачи в порядке создания. У задачи: `task_id`, `agent`, `state`, `reason`, `title`, `branch`, `worktree`, `model`, `effort`, `rounds`, `max_rounds`, `last_round` (`round`, `status`, `reason`, `finished_at`; `null`, пока раунда нет), `next_action` (как у `status`, раздел 4.3), `created_at`, `closed_at`. Перед ответом идёт обычная сверка (раздел 12). Каталога состояния ещё нет — пустой список, ничего не создаётся.
 
 ## 5. Worker: один раунд
 
@@ -467,7 +469,7 @@ agent-task revise <task_id> --round <N> --request-id <id> --remarks <файл>
 ## 8. Модели
 
 `config/models.json` — по разделу на исполнителя. Поля модели — как в
-`tools/zcli/models.json`.
+`tools/zcli/models.json`; необязательное поле `note` — пометка человеку, например почему модель выключена.
 
 ```json
 {
@@ -795,6 +797,27 @@ worktree (блокировка отпущена), до записи их имё�
     покажет. Провал — запасной путь из раздела 5.
 24. Версия 2: сбой webhook повторяет доставку с тем же `event_id` без
     повторного запуска исполнителя (К, Г). Не в первой версии.
+25. `list`: пустой список без каталога состояния и ничего не создаёт; по умолчанию
+    только `open`, с `--all` все, в порядке создания, с `last_round` и
+    `next_action`; только задачи своего репозитория (текущая папка, её подпапка,
+    связанный worktree или `--repo`); вне репозитория без `--repo` — `bad_args`.
+    Пример из `SKILL.md` выполняется (CEA-13). Авто.
+26. `codex`: ошибка `model_not_found` или `model_not_in_accessible_catalog` (в
+    событии `error` или `turn.failed`) — раунд `failed` с причиной
+    `model_unavailable` и подсказкой (`models list`, другая `--model`); любая
+    другая ошибка остаётся `turn_failed` (CEA-13). Авто; найдена живым прогоном.
+27. `glm`: `project_token_login_failed` в stderr или в событии сбоя — `failed`
+    с причиной `login_required` и подсказкой `tools/zcli/zcli.cmd login zai`; то
+    же слово в выводе инструмента или в тексте модели вхождением не считается
+    (CEA-13). Авто; найдена живым прогоном.
+28. `codex`: `helper_sandbox_lock_failed` в выводе команды модели — предупреждение
+    раунда `sandbox_broken` (один раз за раунд) с подсказкой про каталог
+    `~/.codex/.sandbox-bin`; в строке самой команды и в тексте модели не
+    считается; исход раунда определяет CLI (CEA-13). Авто; найдена живым прогоном.
+29. `doctor --agent codex` на Windows запускает `codex sandbox -- cmd /c exit 0`
+    без модели: сбой или зависание — проверка `sandbox_run` не пройдена, с той же
+    подсказкой; вне Windows проба пропускается (CEA-13). Авто; живая — после
+    починки каталога проба проходит.
 
 ## 15. Открытые вопросы
 
@@ -821,7 +844,8 @@ worktree (блокировка отпущена), до записи их имё�
 4. **Codex: `workspace-write` на Windows.** Нужна ли настройка песочницы
    (в поставке есть `codex-windows-sandbox-setup.exe`), есть ли сеть (модели
    может понадобиться `npm ci`), может ли модель писать в `.git` основного
-   репозитория из worktree (он вне рабочего корня). До проверки: режим
+   репозитория из worktree (он вне рабочего корня). Живой прогон 2026-12-04 (CEA-13): без правки прав на каталог песочницы команды модели не
+   запускались — см. приложение А, «Песочница». До проверки: режим
    `workspace-write`; песочница не поднялась — `failed`, `cli_error` с хвостом
    stderr, без отката к более широким правам. Сеть модели не обещается:
    зависимости ставит `--setup` до запуска модели.
@@ -875,15 +899,15 @@ worktree (блокировка отпущена), до записи их имё�
 | Модель и усилие | `-m` и `-c model_reasoning_effort=…` при каждом запуске, включая доработку: иначе действуют значения из `~/.codex/config.toml` (на этой машине `model_reasoning_effort = "low"`). У модели без уровней усилия (`reasoning_levels` пуст) `-c model_reasoning_effort` не передаётся. Уровни моделей в `config/models.json` — из `~/.codex/models_cache.json`: `low`, `medium`, `high`, `xhigh`, `max`, `ultra` (`minimal` нет) |
 | Фактическая модель | не известна (вопрос 3) |
 | Отчёт | `-o` пишет итоговое сообщение в файл; с `--output-schema` это JSON по схеме. `report.md` — текст файла, `report.json` — он же после проверки; файла нет — текст последнего события `item.completed` с `agent_message`. Файл остаётся в каталоге раунда. `reportInstructions`: «итоговое сообщение — один JSON-объект по схеме, без текста вокруг» |
-| Исходы (предварительно, вопрос 2) | код 0 и `turn.completed` — `completed`; `turn.failed` или событие ошибки — `failed`, `turn_failed` с текстом; код не 0 — `failed`, `cli_error` с хвостом stderr; код 0 без `turn.completed` — `failed`, `no_result`. Коды остановки сигналом не известны: `terminated` модуль не выдаёт |
+| Исходы (предварительно, вопрос 2) | код 0 и `turn.completed` — `completed`; `turn.failed` или событие ошибки — `failed`, `turn_failed` с текстом (если текст называет `model_not_found` или `model_not_in_accessible_catalog` — причина `model_unavailable` и подсказка, проверка 26; событие, назвавшее модель, не затирается следующим, более бедным); код не 0 — `failed`, `cli_error` с хвостом stderr; код 0 без `turn.completed` — `failed`, `no_result`. Коды остановки сигналом не известны: `terminated` модуль не выдаёт |
 | Расход | поле `usage` события `turn.completed`; доли контекста нет |
 | Вход в аккаунт | `codex login` (браузер), `--device-auth`, `--with-api-key` (ключ из stdin); `codex login status` — в `doctor`. Учётные данные в `CODEX_HOME` (по умолчанию `~/.codex`), общие с обычным Codex пользователя; отдельное хранилище не нужно |
-| Песочница | `--sandbox workspace-write` по умолчанию (`agents.codex.sandbox`, допустим `read-only`). `danger-full-access` и `--dangerously-bypass-approvals-and-sandbox` запрещены. У `exec` нет ключа `-a`: вопросов на одобрение не бывает |
+| Песочница | `--sandbox workspace-write` по умолчанию (`agents.codex.sandbox`, допустим `read-only`). `danger-full-access` и `--dangerously-bypass-approvals-and-sandbox` запрещены. У `exec` нет ключа `-a`: вопросов на одобрение не бывает. Живой прогон 2026-12-04: каталог `~/.codex/.sandbox-bin`, созданный установкой с повышенными правами, принадлежал группе «Администраторы», CLI не мог сменить его права (`helper_sandbox_lock_failed`), и ни одна команда модели не запускалась. Лечится переименованием каталога (CLI создаст свой); модуль даёт предупреждение `sandbox_broken` (проверка 28) |
 | Конфиг пользователя | `~/.codex/config.toml` не отключается: MCP-серверы и вход — выбор пользователя. Модель, усилие и песочница передаются явно при каждом запуске, поэтому значения конфига на них не влияют. `agents.codex.ignore_user_config: true` (по умолчанию `false`) добавляет `--ignore-user-config` |
 | Запрещено | `--last` (чужая сессия при параллельных задачах), `--ephemeral` (нечего продолжать), `--worktree` (worktree ведёт runner), `--skip-git-repo-check` |
 | Окружение | общие правила; `CODEX_HOME` наследуется |
 | Не поддерживает | `--disallow` → `unsupported_option` |
-| `doctor` | `--version`, `login status`; при желании `codex doctor --json` (без модели) |
+| `doctor` | `--version`, `login status`, на Windows — `sandbox -- cmd /c exit 0` (проверка `sandbox_run`, проверка 29); при желании `codex doctor --json` (без модели) |
 
 ## Приложение Б. zcode (GLM)
 
@@ -903,9 +927,9 @@ worktree (блокировка отпущена), до записи их имё�
 | Модель и усилие | ключа `--model` нет. Только при создании сессии (раунд 1, `--new-session`): копия personal-конфига `~/.zcode/v2/provider_config.json` с `config.defaultModelSelection = {providerId, modelId, options: {reasoningLevel}}` в `r_dir` (`zcode-provider-config.json`, права `0o600`, удаляется в `finally`, после убитого worker — сверкой по `cleanup.json`), переменные `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` на копию и `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE` — обе или ни одной. Встроенный конфиг — из окружения (переменная доходит до модуля, только если она в `env_keep`), иначе файл с наибольшим `revision` среди `~/.zcode/v2/runtime/provider/<платформа>/<версия>/endpoint-*/zcode-builtin.json`. Без `reasoningLevel` выбор не применяется, поэтому модель без уровней усилия модуль не запускает. Продолженная сессия хранит модель сама |
 | Фактическая модель | `providerId`, `modelId` в `payload` первого сообщившего их события своей сессии (по коду CLI — событие запроса к модели); засчитывается первое, события подагентов (`childSessionId`) — нет. Тип события и не идёт ли раньше запрос другой модели (например, для заголовка) — проверка живого прогона (CEA-7). Не та — остановка, `model_mismatch` |
 | Отчёт | `response` события `result` → `report.md`; последний блок кода с пометкой `json` → `report.json`. `reportInstructions`: «в конце — ровно один блок кода `json` по схеме» |
-| Исходы | `resultType` — в `payload` события `turn.completed` (в `result` его нет), берётся последний. Код 0, есть `result` и `resultType=success` — `completed`; код 0 и другой `resultType` (`cancelled`, `error_max_turns`, `error_max_budget`, `error_during_execution`, `error_max_tool_calls`) — `failed` с этим `resultType`; код 0 без `result` или без `turn.completed` — `failed`, `no_result` (с текстом `turn.failed`, если было); код 1 и прочие — `failed`, `cli_error` с текстом `Error: …` из stderr. Строки stderr вроде `ZCode Built-in updated …` ошибкой не считать; коды 129, 130, 143 (SIGHUP, SIGINT, SIGTERM) — `terminated` |
+| Исходы | `resultType` — в `payload` события `turn.completed` (в `result` его нет), берётся последний. Код 0, есть `result` и `resultType=success` — `completed`; код 0 и другой `resultType` (`cancelled`, `error_max_turns`, `error_max_budget`, `error_during_execution`, `error_max_tool_calls`) — `failed` с этим `resultType`; код 0 без `result` или без `turn.completed` — `failed`, `no_result` (с текстом `turn.failed`, если было); код 1 и прочие — `failed`, `cli_error` с текстом `Error: …` из stderr; `project_token_login_failed` в stderr или в событии сбоя (`turn.failed`, `error`) делает причину `login_required` с подсказкой войти заново (проверка 27). Строки stderr вроде `ZCode Built-in updated …` ошибкой не считать; коды 129, 130, 143 (SIGHUP, SIGINT, SIGTERM) — `terminated` |
 | Расход | `result.usage` (`inputTokens`, `outputTokens`, `cacheReadTokens`); доля контекста — `projection.contextUsed / contextWindow` |
-| Вход в аккаунт | своё хранилище CLI, отдельно от приложения: `ZCODE_CREDENTIALS_FILE` и `ZCODE_CREDENTIAL_SECRET_FILE` (по умолчанию `~/.zcode/cli/credentials.json` и `~/.zcode/cli/credential.secret`, как в `zcli`; другие пути — `agents.glm.credentials_file` и `agents.glm.credential_secret_file`) — только дочернему процессу, при каждом запуске, никогда глобально. Вход один раз: `tools/zcli/zcli.cmd login zai`. `doctor` проверяет, что оба файла есть |
+| Вход в аккаунт | своё хранилище CLI, отдельно от приложения: `ZCODE_CREDENTIALS_FILE` и `ZCODE_CREDENTIAL_SECRET_FILE` (по умолчанию `~/.zcode/cli/credentials.json` и `~/.zcode/cli/credential.secret`, как в `zcli`; другие пути — `agents.glm.credentials_file` и `agents.glm.credential_secret_file`) — только дочернему процессу, при каждом запуске, никогда глобально. Вход один раз: `tools/zcli/zcli.cmd login zai`. `doctor` проверяет, что оба файла есть, но не что вход ещё действует (истёкший вход виден только при первом запросе к модели: `login_required`) |
 | Песочница | нет. `--mode yolo` (для `-p` и так по умолчанию; другие режимы в headless дают отказы вместо вопросов). `--disallow` → `--disallowed-tools`. `AskUserQuestion` CLI отклоняет сам |
 | Надзор | песочницы нет, поэтому модуль по событиям копит в `warnings`: `permission_denied` — `permission.resolved` с `decision: deny` (инструмент, причина); `write_outside_worktree` — `tool.updated` инструмента `Write` или `Edit` с путём (`input.path`, `input.file_path`) вне worktree, по разу на путь. Состав полей `tool.updated` уточнить по `events.jsonl` живого прогона (CEA-7). Запись командой оболочки так не видна: это надзор, а не защита |
 | Окружение | кроме общего — удалить `ZCODE_*`, `ZAI_*` (кроме `env_keep`), затем задать переменные входа и конфигов |

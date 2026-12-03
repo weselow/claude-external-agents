@@ -1,24 +1,34 @@
 {
   "codex": {
-    "default": "gpt-6.2-sol",
+    "default": "gpt-6-sol",
     "models": [
       {
-        "id": "gpt-6.2-sol",
-        "title": "GPT-6.2-Sol",
+        "id": "gpt-6-sol",
+        "title": "GPT-6-Sol",
         "aliases": ["sol"],
+        "reasoning_levels": ["low", "medium", "high", "xhigh", "max", "ultra"],
+        "default_level": "high",
+        "enabled": true,
+        "verified": "2026-12-04, live run"
+      },
+      {
+        "id": "gpt-6.1-sol",
+        "title": "GPT-6.1-Sol",
+        "aliases": [],
         "reasoning_levels": ["low", "medium", "high", "xhigh", "max", "ultra"],
         "default_level": "high",
         "enabled": true,
         "verified": false
       },
       {
-        "id": "gpt-6-sol",
-        "title": "GPT-6-Sol",
+        "id": "gpt-6.2-sol",
+        "title": "GPT-6.2-Sol",
         "aliases": [],
         "reasoning_levels": ["low", "medium", "high", "xhigh", "max", "ultra"],
         "default_level": "high",
-        "enabled": true,
-        "verified": false
+        "enabled": false,
+        "verified": false,
+        "note": "2026-12-04: model_not_found (model_not_in_accessible_catalog) on a ChatGPT account; not in visibility \"list\" of ~/.codex/models_cache.json. Enable when the account has it."
       }
     ]
   },

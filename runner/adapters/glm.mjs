@@ -20,6 +20,11 @@ const WRITE_TOOLS = new Set(['Write', 'Edit']);
 const CONFIG_COPY = 'zcode-provider-config.json';
 // Informational stderr lines of a healthy run (appendix Б, "Исходы").
 const INFO_LINE = /^ZCode Built-in updated\b/;
+// Live run 2026-12-04: the login files were there, the token of the CLI login had expired. The first request to the model
+// failed with this code, in stderr or in an error event; "doctor" sees only the files.
+const LOGIN_FAILED = 'project_token_login_failed';
+const LOGIN_HINT = 'the CLI login is not valid (the login files exist, but the token does not work): sign in again with '
+  + 'tools/zcli/zcli.cmd login zai (a browser opens)';
 
 /** @type {{disallow: boolean}} */
 export const supports = Object.freeze({ disallow: true });
@@ -276,11 +281,17 @@ function outsideWarning(p, state) {
   return { code: 'write_outside_worktree', message: `${p.toolName}: ${abs}` };
 }
 
+// Only the failure events of the CLI count: a tool output or the model's own text may mention the code.
+function noteLogin(ev, state) {
+  if (JSON.stringify(ev).includes(LOGIN_FAILED)) state.login_failed = true;
+}
+
 function onEvent(ev, state) {
   const p = ev.payload;
   switch (ev.type) {
     case 'turn.completed': if (typeof p?.resultType === 'string') state.result_type = p.resultType; return {};
-    case 'turn.failed': state.failure = p?.error?.message ?? state.failure ?? null; return {};
+    case 'turn.failed': state.failure = p?.error?.message ?? state.failure ?? null; noteLogin(ev, state); return {};
+    case 'error': noteLogin(ev, state); return {};
     case 'result':
       state.result = ev;
       return { final_text: typeof ev.response === 'string' ? ev.response : null, usage: usageOf(ev.usage) };
@@ -321,9 +332,23 @@ function errorText(stderr_path, exit_code) {
 /**
  * Exit 0, a result and resultType success — completed; exit 0 with another resultType — failed with it; exit 0
  * without result (or without turn.completed) — no_result; exit 1 and others — cli_error; 129/130/143 or a signal — terminated.
+ * A failed round with project_token_login_failed in stderr or in a failure event is login_required, with the way to sign in.
  * @param {import('./interface.mjs').FinishContext} ctx @returns {import('./interface.mjs').Outcome}
  */
-export function finish({ exit_code, signal, state, stderr_path }) {
+export function finish(ctx) {
+  const out = outcomeOf(ctx);
+  if (out.status !== 'failed' || !(ctx.state.login_failed || stderrText(ctx.stderr_path).includes(LOGIN_FAILED))) return out;
+  // The CLI text of both places (stderr, the failure event), without repeating one text.
+  const said = [out.message, ctx.state.login_failed ? ctx.state.failure : null].filter((text, i, all) => text && all.indexOf(text) === i);
+  return { ...out, reason: 'login_required', message: [...(said.length ? said : [LOGIN_FAILED]), LOGIN_HINT].join('\n') };
+}
+
+function stderrText(stderr_path) {
+  try { return fs.readFileSync(stderr_path, 'utf8'); } catch { return ''; } // no stderr.log: nothing to find in it
+}
+
+/** Outcome of the CLI as it ended, before a login failure is told from the others. */
+function outcomeOf({ exit_code, signal, state, stderr_path }) {
   const r = state.result ?? null;
   const base = { report_text: typeof r?.response === 'string' ? r.response : null, session_id: state.session_id ?? r?.sessionId ?? null,
     usage: usageOf(r?.usage), context: contextOf(r?.projection), message: null };
