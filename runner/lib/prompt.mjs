@@ -1,6 +1,6 @@
 // Prompt and report of a round (docs/spec.md, section 6). The prompt is the header line plus a template
 // from templates/ with the statement or remarks put in as they are: only a leading BOM goes and CRLF
-// becomes LF, so quotes, $, %, ^, &, |, \\ and tabs reach the model untouched (check 1).
+// becomes LF, so quotes, $, %, ^, &, |, \ and tabs reach the model untouched (check 1).
 import fs from 'node:fs';
 import path from 'node:path';
 import { readJsonFile } from './config.mjs';
