@@ -3,9 +3,12 @@
   "owner": {
     "name": "weselow"
   },
+  "metadata": {
+    "description": "Плагин external-agents: задачи сторонним агентам (Codex, GLM) из Claude Code."
+  },
   "plugins": [
     {
-      "name": "claude-external-agents",
+      "name": "external-agents",
       "source": "./",
       "description": "Навык agent-task: задачи сторонним агентам из Claude Code."
     }
