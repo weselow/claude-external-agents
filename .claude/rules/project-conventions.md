@@ -21,7 +21,9 @@
   `agent-task submit|status|result|revise|accept|abort`.
 - Runner — отдельная команда с JSON на входе и выходе; общая часть + модуль на
   исполнителя в `runner/adapters/` (Codex, zcode/GLM).
-- Состояние runner — SQLite в `state/` (в `.gitignore`).
+- Состояние runner — SQLite вне плагина: `%LOCALAPPDATA%\agent-task`
+  (`AGENT_TASK_STATE_DIR`); настройки пользователя — `config.json` там же,
+  умолчания — `config/config.json` плагина (`docs/decisions.md`, п. 11, 16).
 - Ветку и путь worktree задаёт вызывающий; свои имена — только если не передал.
 - Синтаксис CLI исполнителей живёт в `docs/agents/*.md` и в контекст оркестратора
   не попадает: оркестратору — только `SKILL.md` и `docs/model-guide.md`.
