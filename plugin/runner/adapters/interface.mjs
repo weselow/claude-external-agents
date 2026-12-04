@@ -126,7 +126,12 @@ export const ADAPTER_OPTIONS = Object.freeze(['disallow']);
 /**
  * The module itself.
  * @typedef {object} Adapter
- * @property {{disallow: boolean}} supports
+ * Optional export loginFallback({requested, actual}): the login_required text when the CLI of the login check reports
+ * another model than the requested one (glm: ZCode fell back to another provider), or null; without it, model_mismatch.
+ * Optional export loginStamp({settings, env}): a string that changes with every new CLI login, or null; submit forgets a
+ * remembered login check when it changes (runner/lib/login-check.mjs).
+ * @property {{disallow: boolean, login_check?: boolean}} supports  login_check: the runner checks the login with a short
+ *   round (runner/lib/login-check.mjs) in submit and doctor --agent
  * @property {string} reportInstructions  text for {{report_instructions}} in templates/ (section 6)
  * @property {(cfg: AdapterConfig) => CliInfo|Promise<CliInfo>} resolveCli  throws Error with a clear text
  * @property {(cfg: AdapterConfig) => Check[]|Promise<Check[]>} doctor

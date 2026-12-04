@@ -88,7 +88,7 @@
   ошибка (`internal`); 2 — ошибка аргументов (`bad_args`, `unsupported_option`,
   `unknown_model`); 3 — предусловие не выполнено (`busy`, `stale_round`,
   `max_rounds`, `task_exists`, `branch_exists`, `worktree_exists`, `worktree_busy`,
-  `not_finished`, `task_closed`); 4 — не найдено (`not_found`); 5 — только с
+  `not_finished`, `task_closed`, `login_required`); 4 — не найдено (`not_found`); 5 — только с
   `--wait`: раунд закончился не в `completed`.
 - Входные тексты — UTF-8, BOM и CRLF допускаются. Относительные пути считаются
   от текущего каталога. Пути в ответах абсолютные.
@@ -119,6 +119,26 @@ agent-task submit --agent codex|glm --base <ref> --statement <файл> --reques
 - `--agent` обязателен (решение 1), записывается в задачу; дальше все команды
   берут исполнителя из задачи.
 - `--repo` — по умолчанию корень репозитория текущего каталога.
+- Проверка входа (CEA-21): у модуля с `supports.login_check` (`glm`) после
+  проверки входов и повтора `request_id`, до записи задачи и рабочей копии,
+  runner делает короткий раунд CLI с моделью задачи во временном каталоге
+  (`runner/lib/login-check.mjs`: `prepareLaunch`, `parseLine`, `finish` модуля).
+  CLI сообщил другую модель, чем просили, — runner сразу останавливает его (запрос
+  идёт на чужой ключ) и спрашивает `loginFallback` модуля: у `glm` это
+  `login_required` («ZCode switched to <provider> …: the Z.ai login does not work»:
+  при мёртвом входе Z.ai ZCode молча берёт другого поставщика из личного конфига),
+  без `loginFallback` — `model_mismatch`.
+  Исход `login_required` — отказ `login_required` (код 3) с подсказкой входа;
+  задача и раунд не создаются. Прочие сбои проверки `submit` не останавливают:
+  их покажет раунд. Предел — 120 с (`AGENT_TASK_LOGIN_CHECK_TIMEOUT_MS`); цена —
+  один запрос к модели (у `glm` около 20 тыс. входных токенов). Пройденная проверка
+  запоминается на 45 мин для пары «исполнитель, провайдер модели»
+  (`<state_root>/login-check.json`, `AGENT_TASK_LOGIN_CHECK_TTL_MS`, 0 — не запоминать)
+  и забывается, если у модуля сменился `loginStamp` (у `glm` — время и размер
+  `credentials.json`, то есть новый вход). Непройденная не запоминается.
+  Запомненную проверку провайдера стирают `login_required` проверки (и в `doctor`)
+  и раунд, закончившийся `login_required` или `model_mismatch`.
+  `doctor` проверяет всегда.
 - `--branch` и `--worktree` задаёт вызывающий (решение 6). Свои имена runner
   берёт, только если ключа нет: ветка `<agent>/<task_id>`, worktree
   `<родитель репозитория>/.agent-worktrees/<имя репозитория>/<task_id>`.
@@ -329,7 +349,7 @@ agent-task revise <task_id> --round <N> --request-id <id> --remarks <файл>
 | `models list [--agent <a>]` | Модели из `config/models.json` и модель по умолчанию | обязательна |
 | `models probe --agent <a> <id>` | Пробный запуск: запрошенная и фактическая модель (тратит токены) | по готовности |
 | `models refresh --agent <a>` | Перестраивает список по каталогу CLI (около 40 тыс. токенов) и предлагает сохранить его в `config/models.json`; у модуля без каталога — `unsupported_option` | по готовности, `glm` |
-| `doctor [--agent <a>] [--repo <путь>]` | Версии Node, Git и CLI, вход в аккаунт, пути конфигов, доступ к каталогу состояния; у `codex` на Windows — запуск команды в песочнице без модели (`codex sandbox -- cmd /c exit 0`), сбой — проверка `sandbox_run` не пройдена с подсказкой; с `--repo` у `codex` на Windows — та же проба с папкой как корнем записи, как в раунде (проверка `sandbox_repo`, проверка 31); `--repo` не папка — `bad_args` | обязательна |
+| `doctor [--agent <a>] [--repo <путь>]` | Версии Node, Git и CLI, вход в аккаунт, пути конфигов, доступ к каталогу состояния; у `codex` на Windows — запуск команды в песочнице без модели (`codex sandbox -- cmd /c exit 0`), сбой — проверка `sandbox_run` не пройдена с подсказкой; с `--repo` у `codex` на Windows — та же проба с папкой как корнем записи, как в раунде (проверка `sandbox_repo`, проверка 31); `--repo` не папка — `bad_args`; с `--agent` у модуля с `supports.login_check` — проверка `login_live`: тот же короткий раунд, что у `submit`, с моделью по умолчанию (тратит запрос, поэтому только с `--agent`; проверка 32) | обязательна |
 | `list [--active\|--all] [--repo <путь>]` | Задачи репозитория и их состояния | сделана |
 
 Состав первой версии решён (вопрос 9).
@@ -735,7 +755,9 @@ agent-task revise <task_id> --round <N> --request-id <id> --remarks <файл>
 | `parseLine(line, state)` | строка stdout | обновления: `session_id`, `actual_model`, `usage`, `final_text`, `outcome`, `warnings` |
 | `finish(ctx)` | `{exit_code, signal, state, stderr_path, round_dir, worktree}`: код выхода, сигнал, накопленное `state`, путь `stderr.log`, каталог раунда и worktree | `{status, reason, message, report_text, session_id, usage, context}` |
 | `reportInstructions` | — | текст для `{{report_instructions}}` |
-| `supports` | — | `{disallow: bool}` |
+| `supports` | — | `{disallow: bool, login_check?: bool}`: `login_check` — вход проверяется коротким раундом (разделы 4.2, 4.8) |
+| `loginFallback` (необязательна) | `{requested, actual}` | текст отказа `login_required`, когда в проверке входа CLI сообщил другую модель (`glm`: ZCode ушёл на другого поставщика, вход Z.ai не работает); без функции — `model_mismatch` (раздел 4.2) |
+| `loginStamp` (необязательна) | `{settings, env}` | строка, меняющаяся с каждым новым входом CLI, или `null`; по ней `submit` забывает запомненную проверку входа (раздел 4.2) |
 
 Подменный CLI для тестов (`node:test`) — скрипт Node, который по переменным
 окружения изображает исполнителя: печатает заданные события, записывает
@@ -847,8 +869,10 @@ worktree (блокировка отпущена), до записи их имё�
     событии `error` или `turn.failed`) — раунд `failed` с причиной
     `model_unavailable` и подсказкой (`models list`, другая `--model`); любая
     другая ошибка остаётся `turn_failed` (CEA-13). Авто; найдена живым прогоном.
-27. `glm`: `project_token_login_failed` в stderr или в событии сбоя — `failed`
-    с причиной `login_required` и подсказкой `"<плагин>\tools\zcli\zcli.cmd" login zai` (полный путь в кавычках); то
+27. `glm`: `project_token_login_failed` (вход через браузер), `auth_failed` или
+    `Provider authentication failed` (ответ 401/403 на запрос модели — неверный или
+    отозванный ключ Coding Plan) в stderr или в событии сбоя — `failed`
+    с причиной `login_required` и подсказкой `"<плагин>\tools\zcli\zcli.cmd" login-key` (полный путь в кавычках); то
     же слово в выводе инструмента или в тексте модели вхождением не считается
     (CEA-13). Авто; найдена живым прогоном.
 28. `codex`: строка отказа песочницы — код `helper_…_error` / `helper_…_failed`
@@ -881,6 +905,11 @@ worktree (блокировка отпущена), до записи их имё�
     для запуска с правами администратора; своих папок нет — команды нет; папка вне корня или корень — корень
     диска — в команде заглушка вместо пути; вне Windows проба пропускается (CEA-20). Авто; живая — на M:
     не проходит, на C: проходит.
+32. `glm`: мёртвый вход виден до работы (CEA-21): `submit` — `login_required`,
+    код 3, без задачи, ветки и рабочей копии; `doctor --agent glm` — проверка
+    `login_live` не пройдена с подсказкой `zcli.cmd" login-key`, хотя файлы входа
+    есть. Пройденная проверка `submit` запоминается на 45 мин и забывается при
+    новом входе (CEA-21). Авто; живая — после входа по ключу `login_live` проходит.
 
 ## 15. Открытые вопросы
 
@@ -990,14 +1019,14 @@ worktree (блокировка отпущена), до записи их имё�
 | Модель и усилие | ключа `--model` нет. Только при создании сессии (раунд 1, `--new-session`): копия personal-конфига `~/.zcode/v2/provider_config.json` с `config.defaultModelSelection = {providerId, modelId, options: {reasoningLevel}}` в `r_dir` (`zcode-provider-config.json`, права `0o600`, удаляется в `finally`, после убитого worker — сверкой по `cleanup.json`), переменные `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` на копию и `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE` — обе или ни одной. Встроенный конфиг — из окружения (переменная доходит до модуля, только если она в `env_keep`), иначе файл с наибольшим `revision` среди `~/.zcode/v2/runtime/provider/<платформа>/<версия>/endpoint-*/zcode-builtin.json`. Без `reasoningLevel` выбор не применяется, поэтому модель без уровней усилия модуль не запускает. Продолженная сессия хранит модель сама |
 | Фактическая модель | `providerId`, `modelId` в `payload` первого сообщившего их события своей сессии (по коду CLI — событие запроса к модели); засчитывается первое, события подагентов (`childSessionId`) — нет. Тип события и не идёт ли раньше запрос другой модели (например, для заголовка) — проверка живого прогона (CEA-7). Не та — остановка, `model_mismatch` |
 | Отчёт | `response` события `result` → `report.md`; последний блок кода с пометкой `json` → `report.json`. `reportInstructions`: «в конце — ровно один блок кода `json` по схеме» |
-| Исходы | `resultType` — в `payload` события `turn.completed` (в `result` его нет), берётся последний. Код 0, есть `result` и `resultType=success` — `completed`; код 0 и другой `resultType` (`cancelled`, `error_max_turns`, `error_max_budget`, `error_during_execution`, `error_max_tool_calls`) — `failed` с этим `resultType`; код 0 без `result` или без `turn.completed` — `failed`, `no_result` (с текстом `turn.failed`, если было); код 1 и прочие — `failed`, `cli_error` с текстом `Error: …` из stderr; `project_token_login_failed` в stderr или в событии сбоя (`turn.failed`, `error`) делает причину `login_required` с подсказкой войти заново (проверка 27). Строки stderr вроде `ZCode Built-in updated …` ошибкой не считать; коды 129, 130, 143 (SIGHUP, SIGINT, SIGTERM) — `terminated` |
+| Исходы | `resultType` — в `payload` события `turn.completed` (в `result` его нет), берётся последний. Код 0, есть `result` и `resultType=success` — `completed`; код 0 и другой `resultType` (`cancelled`, `error_max_turns`, `error_max_budget`, `error_during_execution`, `error_max_tool_calls`) — `failed` с этим `resultType`; код 0 без `result` или без `turn.completed` — `failed`, `no_result` (с текстом `turn.failed`, если было); код 1 и прочие — `failed`, `cli_error` с текстом `Error: …` из stderr; `project_token_login_failed`, `auth_failed` или `Provider authentication failed` (401/403 модели: неверный ключ) в stderr или в событии сбоя (`turn.failed`, `error`) делает причину `login_required` с подсказкой войти заново (проверка 27). Строки stderr вроде `ZCode Built-in updated …` ошибкой не считать; коды 129, 130, 143 (SIGHUP, SIGINT, SIGTERM) — `terminated` |
 | Расход | `result.usage` (`inputTokens`, `outputTokens`, `cacheReadTokens`); доля контекста — `projection.contextUsed / contextWindow` |
-| Вход в аккаунт | своё хранилище CLI, отдельно от приложения: `ZCODE_CREDENTIALS_FILE` и `ZCODE_CREDENTIAL_SECRET_FILE` (по умолчанию `~/.zcode/cli/credentials.json` и `~/.zcode/cli/credential.secret`, как в `zcli`; другие пути — `agents.glm.credentials_file` и `agents.glm.credential_secret_file`) — только дочернему процессу, при каждом запуске, никогда глобально. Вход один раз: `"<плагин>\tools\zcli\zcli.cmd" login zai` (так его пишут подсказки runner — полный путь в кавычках). `doctor` проверяет, что оба файла есть, но не что вход ещё действует (истёкший вход виден только при первом запросе к модели: `login_required`) |
+| Вход в аккаунт | своё хранилище CLI, отдельно от приложения: `ZCODE_CREDENTIALS_FILE` и `ZCODE_CREDENTIAL_SECRET_FILE` (по умолчанию `~/.zcode/cli/credentials.json` и `~/.zcode/cli/credential.secret`, как в `zcli`; другие пути — `agents.glm.credentials_file` и `agents.glm.credential_secret_file`) — только дочернему процессу, при каждом запуске, никогда глобально. Вход один раз, по ключу Coding Plan: `"<плагин>\tools\zcli\zcli.cmd" login-key` (так его пишут подсказки runner — полный путь в кавычках) спрашивает ключ без эха (или берёт первую строку stdin) и вызывает `configureCodingPlanApiKey` из бандла ZCode: окна ZCode (TUI) в установке нет. Ключ — со страницы «Personal Coding Plan» кабинета z.ai, не из «API Keys». Вход через браузер (`zcli login zai`) не хранит refresh-токен и умирает вместе с токеном Z.ai. Вход CLI пишет `defaultModelSelection` в `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE`, без неё — в общий `~/.zcode/v2/provider_config.json` приложения, поэтому `zcli` всегда даёт CLI временную копию (в `~/.zcode/cli/run-<pid>-*`, удаляется при выходе и Ctrl+C, оставленную убитым `zcli` удаляет следующий запуск). Действует ли вход, видно только по запросу: `login_live` в `doctor --agent glm`, проверка в `submit` (раздел 4.2), `login_required` раунда |
 | Песочница | нет. `--mode yolo` (для `-p` и так по умолчанию; другие режимы в headless дают отказы вместо вопросов). `--disallow` → `--disallowed-tools`. `AskUserQuestion` CLI отклоняет сам |
 | Надзор | песочницы нет, поэтому модуль по событиям копит в `warnings`: `permission_denied` — `permission.resolved` с `decision: deny` (инструмент, причина); `write_outside_worktree` — `tool.updated` инструмента `Write` или `Edit` с путём (`input.path`, `input.file_path`) вне worktree, по разу на путь. Состав полей `tool.updated` уточнить по `events.jsonl` живого прогона (CEA-7). Запись командой оболочки так не видна: это надзор, а не защита |
 | Окружение | кроме общего — удалить `ZCODE_*`, `ZAI_*` (кроме `env_keep`), затем задать переменные входа и конфигов |
 | Особое | промпт не начинается с `/`: `/help`, `/skill`, `/login`, `/logout` перехватываются CLI |
-| `doctor` | `--version`, файлы входа, personal- и встроенный конфиг; `zcode doctor` — без модели |
+| `doctor` | `--version`, файлы входа, personal- и встроенный конфиг; с `--agent glm` — `login_live` (короткий раунд, раздел 4.8): у CLI нет проверки входа без модели |
 | Настройки `agents.glm` | `max_inline_prompt_chars` (30 000, целое больше 0), `credentials_file`, `credential_secret_file` (необязательны) |
 
 Риски zcode (недокументированные `--output-format` и переменные конфигов,

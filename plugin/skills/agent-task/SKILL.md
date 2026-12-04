@@ -37,7 +37,7 @@ agent-task models list --agent glm
 agent-task submit --agent glm --model glm-5.4 --base origin/master --statement statement.md --task-id CEA-12 --request-id CEA-12-submit --branch CEA-12 --worktree .worktrees/CEA-12 --verify "node --test" --wait
 ```
 
-- Запускай фоновой командой (Bash с `run_in_background: true`): раунд идёт до часа, сессия проснётся, когда команда кончится, и в её выводе будет то же, что у `result`. Опрашивать самому не нужно.
+- Запускай фоновой командой (Bash с `run_in_background: true`): раунд идёт до часа, сессия проснётся, когда команда кончится, и в её выводе будет то же, что у `result`.
 - `--request-id` — твой номер запроса. Повтор с тем же номером ничего не запускает и возвращает ту же задачу (`"duplicate": true`): не уверен, ушла ли команда, — повтори её. Новая попытка после ошибки — с новым номером.
 - `--branch` и `--worktree` — твои имена; без них runner даст свои. Готовая чистая рабочая копия на ветке задачи и базовом коммите тоже подходит; её и ветку runner потом не удаляет.
 - `--verify` (можно несколько) — команды проверки, runner сам прогоняет их после каждого раунда. `--setup` — команда один раз до первого раунда (например, `npm ci`).
@@ -63,7 +63,7 @@ agent-task status CEA-12
 agent-task result CEA-12
 ```
 
-`next_action` в ответе: `wait` — раунд идёт; `review` — раунд кончился штатно, проверяй; `revise_or_abort` — кончился сбоем (`round.status` и `round.reason` скажут каким) или без работы (`warnings`: `executor_blocked` — исполнитель сдался, `no_changes` — файлы не менялись); `abort` — подготовка задачи прервалась; `none` — задача закрыта.
+`next_action` в ответе: `wait` — раунд идёт; `review` — раунд кончился штатно, проверяй; `revise_or_abort` — кончился сбоем (`round.status` и `round.reason` скажут каким) или без работы (`warnings`: `executor_blocked`, `no_changes`); `abort` — подготовка задачи прервалась; `none` — задача закрыта.
 
 В `result`: `report.json` — отчёт исполнителя (`status`, `summary`, `changes`, `checks`, `assumptions`, `open_questions`); `diff.stat` и `diff.files`; `checks.verify` — итог твоих проверок; `warnings`. Полный patch — файл `diff.full_patch_path` или ключ `--include patch`. `--round <N>` у `status` и `result` — не последний раунд, а N-й. `"status": "completed"` значит лишь, что раунд кончился; сделана ли работа, решаешь ты по diff и проверкам, а не по словам отчёта.
 
@@ -89,6 +89,6 @@ agent-task accept CEA-12 --message "CEA-12: короткое описание"
 agent-task abort CEA-12 --delete-branch
 ```
 
-`worktree_busy` у `accept` или `abort` — рабочую копию держат процессы, оставленные исполнителем: закрой их и повтори. Исполнитель не запускается — `agent-task doctor --agent glm`.
+`worktree_busy` у `accept` или `abort` — рабочую копию держат процессы, оставленные исполнителем: закрой их и повтори. Исполнитель не запускается — `agent-task doctor --agent glm`. `login_required` у `submit` (код 3) — вход не действует, задача не создана: передай пользователю команду входа из сообщения. `submit` к `glm` сначала проверяет вход запросом к модели (до 2 мин, удача помнится 45 мин).
 
 Коды ошибок и все ключи по командам — для разработчика runner: `${CLAUDE_PLUGIN_ROOT}/docs/spec.md`, раздел 4.
