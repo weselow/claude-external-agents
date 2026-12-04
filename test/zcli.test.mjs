@@ -150,9 +150,29 @@ test('zcli login --no-browser given by the user: zcli opens nothing either', t =
   assert.ok(r.stdout.includes(LOGIN_URL), r.stdout);
 });
 
-test('zcli login: the exit code of ZCode is passed on', t => {
+test('zcli login: the exit code of ZCode is passed on, its stderr is shown', t => {
   const h = withOpener(t, home(t), { login_exit: 1 });
   const r = zcli(h, ['login', 'zai']);
   assert.equal(r.status, 1);
   assert.deepEqual(records(h.opened), [[LOGIN_URL]]);
+  assert.match(r.stderr, /Authorization failed\. Please retry login\./);
 });
+
+// CEA-24 R2: ZCode with --json prints the URL in stderr; a pipe may cut the URL between two chunks.
+test('zcli login: the URL in stderr is opened too and shown in stderr', t => {
+  const h = withOpener(t, home(t), { login_url_stream: 'stderr' });
+  const r = zcli(h, ['login', 'zai']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(records(h.opened), [[LOGIN_URL]]);
+  assert.ok(r.stderr.includes(LOGIN_URL), r.stderr);
+});
+
+test('zcli login: a URL that comes in two chunks is opened whole', t => {
+  for (const stream of ['stdout', 'stderr']) {
+    const h = withOpener(t, home(t), { login_url_split: true, login_url_stream: stream });
+    const r = zcli(h, ['login', 'zai']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(records(h.opened), [[LOGIN_URL]], stream);
+  }
+});
+

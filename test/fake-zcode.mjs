@@ -16,7 +16,8 @@
 // into ZCODE_PERSONAL_PROVIDER_CONFIG_FILE when both config variables are set, else into ~/.zcode/v2/provider_config.json
 // (the desktop app's file), and appends {argv, personal, credentials, secret} to "login_record". With "login_url" in the
 // scenario, "login" prints it as the real CLI does: after "Open this URL to sign in:" with --no-browser, else after
-// "Fallback URL:", then "Login successful."; "login_exit" ends the login with that code instead.
+// "Fallback URL:", then "Login successful."; "login_exit" ends the login with that code instead. "login_url_stream":
+// "stderr" prints the URL there (ZCode with --json); "login_url_split": true writes it in two parts, a pause between.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -92,11 +93,19 @@ async function runProbe(prompt) {
 }
 
 // What the real CLI does on login (prepareCliProviderRuntimeEnv, persistStandaloneCodingPlanConnection in zcode.cjs).
-function runLogin() {
-  if (scenario.login_url) {
-    const head = argv.includes('--no-browser') ? 'Open this URL to sign in:' : 'Opening browser for Z.AI authorization.\nFallback URL:';
-    process.stdout.write(`${head}\n${scenario.login_url}\n`);
-  }
+async function printLoginUrl() {
+  const out = scenario.login_url_stream === 'stderr' ? process.stderr : process.stdout;
+  const head = argv.includes('--no-browser') ? 'Open this URL to sign in:' : 'Opening browser for Z.AI authorization.\nFallback URL:';
+  const text = `${head}\n${scenario.login_url}\n`;
+  if (!scenario.login_url_split) { out.write(text); return; }
+  const half = text.length - Math.floor(scenario.login_url.length / 2);
+  out.write(text.slice(0, half));
+  await new Promise(resolve => setTimeout(resolve, 300));
+  out.write(text.slice(half));
+}
+
+async function runLogin() {
+  if (scenario.login_url) await printLoginUrl();
   if (scenario.login_exit) { process.stderr.write('Error: Authorization failed. Please retry login.\n'); process.exitCode = scenario.login_exit; return; }
   const own = process.env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE;
   const home = process.env.USERPROFILE || process.env.HOME || os.homedir();
@@ -138,7 +147,7 @@ if (argv[0] === '--version' || argv[0] === '-v') {
 } else if (argv.includes('-p') || argv.includes('--prompt')) {
   await runPrompt();
 } else if (argv.length === 0 || argv[0] === 'login') {
-  runLogin();
+  await runLogin();
 } else {
   process.stderr.write(`Error: fake-zcode: unexpected arguments ${JSON.stringify(argv)}\n`);
   process.exitCode = 1;
