@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { prepareWorktree, snapshot, snapshotRef } from '../plugin/runner/lib/git.mjs';
+import { prepareWorktree, resetWorktree, snapshot, snapshotRef } from '../plugin/runner/lib/git.mjs';
 import { openStore } from '../plugin/runner/lib/store.mjs';
 import { git, pluginCopy, repoRoot, runCli, tmpDir } from './helpers.mjs';
 
@@ -25,7 +25,8 @@ function makeRepo(repo) {
 // owner: 'runner' (own branch and worktree) or 'caller' (a ready .worktrees/<ID> on branch <ID>).
 // round: 'completed' (snapshot in refs/agent-task/<ID>/r1), 'running' or 'queued'.
 // commit: the round snapshot is a commit on the task branch, as the worker makes it (CEA-23).
-function setupTask(t, { owner = 'runner', round = 'completed', commit = false } = {}) {
+// empty: the round changes nothing, its snapshot is the base.
+function setupTask(t, { owner = 'runner', round = 'completed', commit = false, empty = false } = {}) {
   const dir = tmpDir(t, 'agent-task-cmd-');
   const repo = path.join(dir, 'repo');
   const base_sha = makeRepo(repo);
@@ -42,7 +43,7 @@ function setupTask(t, { owner = 'runner', round = 'completed', commit = false } 
       branch: prep.branch, worktree: prep.worktree, model: 'm', effort: null, title: 'T', timeout_sec: 60,
       max_rounds: 5, setup: null, verify: [], options: { worktree_owner: prep.worktree_owner } });
     store.openRound(ID, { request_id: 'r1', kind: 'first', after_round: 0 });
-    fs.writeFileSync(path.join(prep.worktree, 'work.txt'), 'done\n');
+    if (!empty) fs.writeFileSync(path.join(prep.worktree, 'work.txt'), 'done\n');
     let snap = null;
     if (round !== 'queued') store.startRound(ID, 1, { worker_pid: null });
     if (round === 'completed') {
@@ -444,4 +445,84 @@ test('CEA-23: accept --message squashes the round commits into one commit on the
   const r = cli(s, 'accept', ID, '--message', 'CEA-99: итог');
   assert.equal(r.code, 0, r.stderr);
   assert.equal(git(s.repo, 'log', '-1', '--format=%P|%an|%s', branchSha(s)), s.base_sha + '|glm/m|CEA-99: итог');
+});
+
+// One more finished round n as the worker makes it: a commit on the task branch; reset: revise --reset before it.
+function addRound(s, n, { file: name, reset = false }) {
+  const store = openStore(s.state);
+  try {
+    store.openRound(ID, { request_id: 'r' + n, kind: 'new_session', after_round: n - 1 });
+    if (reset) resetWorktree({ worktree: s.worktree, base_sha: s.base_sha });
+    store.startRound(ID, n, { worker_pid: null });
+    fs.writeFileSync(path.join(s.worktree, name), `round ${n}\n`);
+    const snap = snapshot({ worktree: s.worktree, task_id: ID, name: 'r' + n, base_sha: s.base_sha, branch: s.branch,
+      commit: { message: `Раунд ${n}`, author: { name: 'glm/m', email: 'glm@agent-task' } } });
+    store.finishRound(ID, n, { status: 'completed', snapshot_sha: snap.sha });
+    return snap;
+  } finally {
+    store.close();
+  }
+}
+
+const treeFiles = (s, sha) => git(s.repo, 'ls-tree', '--name-only', sha).split('\n').sort();
+const waitSec = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1100);
+
+test('CEA-23 R1: accept --message --pr repeated after a gh failure reuses the pushed commit and opens the PR', t => {
+  const s = setupTask(t, { commit: true });
+  const bare = addOrigin(s);
+  const record = useGh(s);
+  const r1 = cliEnv(s, { FAKE_GH_RECORD: record, FAKE_GH_FAIL_CREATE: '1' }, 'accept', ID, '--pr', '--message', 'CEA-99: итог');
+  assert.equal(r1.code, 1, r1.stdout);
+  assert.equal(r1.json.error.code, 'internal');
+  const pushed = git(bare, 'rev-parse', 'refs/heads/' + s.branch);
+  assert.equal(pushed, branchSha(s), 'push went through before gh failed');
+  assert.equal(readStore(s, st => st.getTask(ID).state), 'open');
+  waitSec(); // a new commit-tree a second later would get another SHA
+  const r2 = cliEnv(s, { FAKE_GH_RECORD: record }, 'accept', ID, '--pr', '--message', 'CEA-99: итог');
+  assert.equal(r2.code, 0, r2.stdout + r2.stderr);
+  assert.equal(r2.json.commit, pushed, 'the squash commit of the first try is reused');
+  assert.equal(r2.json.pr_url, 'https://github.example/o/r/pull/7');
+  assert.equal(git(bare, 'rev-parse', 'refs/heads/' + s.branch), pushed);
+  assert.equal(readStore(s, st => st.getTask(ID).state), 'accepted');
+});
+
+test('CEA-23 R2: accept --message or --pr of a round without changes is bad_args and changes nothing', t => {
+  const s = setupTask(t, { commit: true, empty: true });
+  const bare = addOrigin(s);
+  useGh(s);
+  for (const args of [['--message', 'CEA-99: итог'], ['--pr']]) {
+    const r = cli(s, 'accept', ID, ...args);
+    assert.equal(r.code, 2, args.join(' ') + ': ' + r.stdout);
+    assert.equal(r.json.error.code, 'bad_args');
+    assert.match(r.json.error.message, /no changes/);
+    assert.equal(branchSha(s), s.base_sha, 'branch not moved');
+    assert.equal(git(bare, 'branch', '--list', s.branch), '', 'nothing pushed');
+    assert.ok(fs.existsSync(s.worktree));
+    assert.equal(readStore(s, st => st.getTask(ID).state), 'open');
+  }
+});
+
+test('CEA-23 R3: accept --round 1 of two puts the branch on round 1; with --message the tree is round 1', t => {
+  for (const message of [undefined, 'CEA-99: только первый']) {
+    const s = setupTask(t, { commit: true });
+    addRound(s, 2, { file: 'second.txt' });
+    const r = cli(s, 'accept', ID, '--round', '1', ...(message ? ['--message', message] : []));
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.equal(r.json.round, 1);
+    assert.deepEqual(treeFiles(s, branchSha(s)), ['README.md', 'work.txt']);
+    if (message) assert.equal(git(s.repo, 'log', '-1', '--format=%P|%an|%s', branchSha(s)), s.base_sha + '|glm/m|' + message);
+    else assert.equal(branchSha(s), s.snap.sha);
+    assert.ok(git(s.repo, 'rev-parse', snapshotRef(ID, 'r2')), 'the later round stays in its ref');
+  }
+});
+
+test('CEA-23 R3: revise --reset, then accept --message: one commit on the base with only the reset round changes', t => {
+  const s = setupTask(t, { commit: true });
+  const snap2 = addRound(s, 2, { file: 'second.txt', reset: true });
+  assert.equal(git(s.repo, 'rev-parse', snap2.sha + '^'), s.base_sha, 'the reset round starts from the base');
+  const r = cli(s, 'accept', ID, '--message', 'CEA-99: заново');
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.equal(r.json.round, 2);
+  assert.equal(git(s.repo, 'log', '-1', '--format=%P|%an|%s', branchSha(s)), s.base_sha + '|glm/m|CEA-99: заново');
+  assert.deepEqual(treeFiles(s, branchSha(s)), ['README.md', 'second.txt']);
 });

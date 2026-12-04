@@ -322,14 +322,35 @@ export function resetWorktree({ worktree, base_sha, log }) {
   run(worktree, ['clean', '-q', '-f', '-d'], { log });
 }
 
+/** Whether two commits have the same tree: a round snapshot equal to the base changed nothing. */
+export const sameTree = (cwd, a, b, { log } = {}) =>
+  out(cwd, ['rev-parse', `${a}^{tree}`], { log }) === out(cwd, ['rev-parse', `${b}^{tree}`], { log });
+
+// The squash commit an earlier accept already put on the branch (it stopped after that, on push or gh):
+// same tree, the base as the only parent, same message and author. A new commit-tree would get another
+// time and SHA, and a push without force would be refused.
+function madeBefore(cwd, { branch, tree, parent, text, author, log }) {
+  const tip = branch && refSha(cwd, `refs/heads/${branch}`, { log });
+  if (!tip) return null;
+  const raw = run(cwd, ['cat-file', 'commit', tip], { log }).stdout; // untrimmed: the message ends with a line break
+  const cut = raw.indexOf('\n\n');
+  const head = raw.slice(0, cut).split('\n');
+  const same = head.includes(`tree ${tree}`) && head.filter(l => l.startsWith('parent ')).join() === `parent ${parent}`
+    && head.some(l => l.startsWith(`author ${author} `)) && raw.slice(cut + 2) === text;
+  return same ? tip : null;
+}
+
 /**
  * accept --message (section 4.6): one commit with the snapshot tree on parent (the base), so the round
- * commits are squashed into it; the author stays the snapshot's (the executor).
+ * commits are squashed into it; the author stays the snapshot's (the executor). A branch already on such
+ * a commit (a repeated accept) keeps it.
  */
-export function messageCommit({ cwd, snapshot_sha, parent, message, identity, log }) {
+export function messageCommit({ cwd, snapshot_sha, parent, message, branch, identity, log }) {
   const tree = out(cwd, ['rev-parse', `${snapshot_sha}^{tree}`], { log });
   const [name, email] = out(cwd, ['show', '--no-patch', '--format=%an%x00%ae', snapshot_sha], { log }).split('\0');
-  return commitTree(cwd, { tree, parent, message, author: { name, email }, identity, log });
+  const text = message.endsWith('\n') ? message : message + '\n';
+  return madeBefore(cwd, { branch, tree, parent, text, author: `${name} <${email}>`, log })
+    ?? commitTree(cwd, { tree, parent, message, author: { name, email }, identity, log });
 }
 
 /** accept --push: the remote must exist before anything moves; a missing one is bad_args. */

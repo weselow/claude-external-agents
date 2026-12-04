@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { RunnerError } from '../errors.mjs';
 import { assertRemote, assertWorktreeFree, baseBranch, messageCommit, moveBranch, pushBranch, refSha, removeWorktree, repoLock,
-  restoreBusyCheck, snapshotRef } from '../git.mjs';
+  restoreBusyCheck, sameTree, snapshotRef } from '../git.mjs';
 import { assertGh, openPr } from '../github.mjs';
 import { journal, roundDir, taskDir } from '../journal.mjs';
 import { TERMINAL_STATUSES } from '../store.mjs';
@@ -40,6 +40,14 @@ function checkedSnapshot(task, round, log) {
     throw new RunnerError('not_found', `round ${round.round} of ${task.task_id} has no snapshot in ${ref} (ref: ${at ?? 'missing'}, round: ${round.snapshot_sha ?? 'none'})`);
   }
   return { ref, sha: at };
+}
+
+// A round that changed nothing has the base as its snapshot: --message would make an empty commit and
+// --pr a PR with no commits (gh refuses it after the push). Refused before anything moves.
+function assertChanges(task, round, sha, opts, log) {
+  if (opts.message === undefined && !opts.pr) return;
+  if (!sameTree(task.repo, sha, task.base_sha, { log })) return;
+  throw new RunnerError('bad_args', `round ${round.round} of ${task.task_id} has no changes against the base: nothing to commit or to open a PR for; accept without --message and --pr, revise or abort; nothing was changed`);
 }
 
 const REMOTE = 'origin';
@@ -79,13 +87,14 @@ export async function run(opts, ctx) {
   const log = journal(path.join(taskDir(ctx.stateRoot(), task.task_id), 'runner.log'), { task_id: task.task_id, round: round.round, command: 'accept' });
   const warnings = [restoreBusyCheck(task.worktree, log)].filter(Boolean);
   const snap = checkedSnapshot(task, round, log);
+  assertChanges(task, round, snap.sha, opts, log);
   const exists = fs.existsSync(task.worktree);
   if (!exists) warnings.push({ code: 'worktree_missing', message: `${task.worktree} is gone: the branch moved by update-ref, nothing removed` });
   const remove = exists && task.options.worktree_owner !== 'caller' && !opts.keep_worktree;
   if (remove) assertWorktreeFree(task.worktree);
   const push = checkPublish(ctx, task, opts, log);
   const commit = opts.message === undefined ? snap.sha
-    : messageCommit({ cwd: task.repo, snapshot_sha: snap.sha, parent: task.base_sha, message: opts.message, identity: ctx.config().git_identity, log });
+    : messageCommit({ cwd: task.repo, snapshot_sha: snap.sha, parent: task.base_sha, message: opts.message, branch: task.branch, identity: ctx.config().git_identity, log });
   const lock = repoLock(store, task.repo);
   const moved = moveBranch({ repo: task.repo, worktree: task.worktree, branch: task.branch, commit, lock, log });
   const published = push ? publish(ctx, { task, round, opts, log }) : { pushed: false, pr_url: null };
