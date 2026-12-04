@@ -190,6 +190,33 @@ for (const [name, steps, args, status, reason] of ENDINGS) {
   });
 }
 
+// CEA-19: a round that ended well but did nothing is no review: the executor gave up, or the worktree stayed as it was.
+const UNFINISHED = [
+  ['a blocked report', done('s1', 'a.txt', { report: { ...REPORT, status: 'blocked' } }), 'executor_blocked'],
+  ['an empty diff', [session('s1'), model(MODEL_A), result()], 'no_changes'],
+];
+for (const [name, steps, code] of UNFINISHED) {
+  test('CEA-19: ' + name + ' in a completed round is revise_or_abort with the warning ' + code, t => {
+    const s = setup(t);
+    s.scenario(steps);
+    const r = s.submit(['--wait']);
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(r.json.round.status, 'completed');
+    assert.deepEqual(r.json.warnings.filter(w => w.code === code).length, 1, JSON.stringify(r.json.warnings));
+    assert.equal(r.json.next_action, 'revise_or_abort');
+    assert.equal(s.cli(['status', ID]).json.next_action, 'revise_or_abort');
+    assert.equal(s.cli(['list', '--repo', s.repo]).json.tasks[0].next_action, 'revise_or_abort');
+  });
+}
+
+test('CEA-19: a completed round with a done report and changes stays review, without those warnings', t => {
+  const s = setup(t);
+  s.scenario(done('s1', 'a.txt'));
+  const r = s.submit(['--wait']);
+  assert.equal(r.json.next_action, 'review');
+  assert.equal(r.json.warnings.some(w => ['executor_blocked', 'no_changes'].includes(w.code)), false);
+});
+
 test('check 6: after a restart result gives the outcome; a round in progress is not_finished, result --wait waits for it', t => {
   const s = setup(t);
   s.scenario(done('s1', 'a.txt', { wait: 2000 }));
@@ -714,4 +741,7 @@ test('prepare_lost (R1): nextAction of an open task without rounds past the limi
   assert.equal(nextAction(old, null, { AGENT_TASK_TEST_PREPARE_LIMIT_MS: '300000' }), 'wait', 'the limit comes from the environment');
   assert.equal(nextAction(old, { status: 'completed' }, {}), 'review', 'a task with a round is not a lost submit');
   assert.equal(nextAction({ ...old, state: 'failed' }, null, {}), 'none');
+  assert.equal(nextAction(old, { status: 'completed' }, {}, [{ code: 'executor_blocked' }]), 'revise_or_abort', 'CEA-19');
+  assert.equal(nextAction(old, { status: 'completed' }, {}, [{ code: 'no_changes' }]), 'revise_or_abort', 'CEA-19');
+  assert.equal(nextAction(old, { status: 'completed' }, {}, [{ code: 'model_unverified' }]), 'review', 'other warnings change nothing');
 });

@@ -34,12 +34,28 @@ export function assertOpen(task) {
   if (task.state !== 'open') throw new RunnerError('task_closed', `task ${task.task_id} is ${task.state}`);
 }
 
-/** Section 4.3: what the orchestrator does next, by the task state and its last round. */
-export function nextAction(task, last, env = {}) {
+// Warnings of a completed round that say no work was done (CEA-19): nothing to review, revise or abort instead.
+const UNFINISHED = new Set(['executor_blocked', 'no_changes']);
+
+/** Section 4.3: what the orchestrator does next, by the task state, its last round and that round's warnings. */
+export function nextAction(task, last, env = {}, warnings = []) {
   if (task.state !== 'open') return 'none';
   if (prepareLost(task, last, env)) return 'abort'; // submit died before round 1: nothing will ever run
   if (!last || !TERMINAL_STATUSES.has(last.status)) return 'wait'; // no round yet: submit is still preparing it
-  return last.status === 'completed' ? 'review' : 'revise_or_abort';
+  if (last.status !== 'completed') return 'revise_or_abort';
+  return warnings.some(w => UNFINISHED.has(w?.code)) ? 'revise_or_abort' : 'review';
+}
+
+/**
+ * Warnings in result.json of a round, for nextAction. A round without result.json (closed by abort or reconciliation)
+ * has none; an unreadable file counts as none too: the round's own result command reports it.
+ */
+export function roundWarnings(ctx, task_id, row) {
+  if (!row) return [];
+  try {
+    const res = JSON.parse(fs.readFileSync(path.join(roundDir(ctx.stateRoot(), task_id, row.round), 'result.json'), 'utf8'));
+    return Array.isArray(res?.warnings) ? res.warnings : [];
+  } catch { return []; }
 }
 
 /** Warnings of status: prepare_lost for a submit that died before round 1. */
@@ -79,5 +95,5 @@ export async function run(opts, ctx) {
   const events = store.listEvents(task.task_id);
   const rounds = rows.map(row => roundState(row, events.find(e => e.round === row.round), roundDir(ctx.stateRoot(), task.task_id, row.round)));
   return { task: taskInfo(task, all.length), rounds, warnings: prepareLostWarnings(task, all.at(-1), ctx.env),
-    next_action: nextAction(task, all.at(-1), ctx.env) };
+    next_action: nextAction(task, all.at(-1), ctx.env, roundWarnings(ctx, task.task_id, all.at(-1))) };
 }

@@ -7,7 +7,7 @@
 // relative to cwd; {"sleep": <ms>}; {"last_message": <text>} the file after -o/--output-last-message, as
 // codex writes the final message there; {"exit": <code>} ends at once with that code.
 // "sandbox": {"text", "exit"}: what `sandbox -- <command>` prints (stderr when the exit is not 0) and exits with; by default
-// it is silent, exit 0. "service_record": a file where every service call appends its argv as one JSON line.
+// it is silent, exit 0; "log": lines it appends to $CODEX_HOME/.sandbox/sandbox.<date>.log. "service_record": a file where every service call appends its argv as one JSON line.
 // "hang": {"on": "version"|"login"|"sandbox"}: that service call never ends (the caller's time limit stops it).
 import fs from 'node:fs';
 import path from 'node:path';
@@ -27,7 +27,8 @@ if (serviceCall && scenario.hang?.on === serviceCall) {
   (login.exit ? process.stderr : process.stdout).write(login.text + '\n');
   process.exitCode = login.exit ?? 0;
 } else if (argv[0] === 'sandbox') {
-  const { text = '', exit = 0 } = scenario.sandbox ?? {};
+  const { text = '', exit = 0, log } = scenario.sandbox ?? {};
+  if (log) writeSandboxLog(log);
   if (text) (exit ? process.stderr : process.stdout).write(text + '\n');
   process.exitCode = exit;
 } else if (argv[0] === 'exec') {
@@ -35,6 +36,13 @@ if (serviceCall && scenario.hang?.on === serviceCall) {
 } else {
   process.stderr.write(`fake-codex: unexpected arguments ${JSON.stringify(argv)}\n`);
   process.exitCode = 2;
+}
+
+// As codex does: lines go to $CODEX_HOME/.sandbox/sandbox.<date>.log.
+function writeSandboxLog(lines) {
+  const dir = path.join(process.env.CODEX_HOME, '.sandbox');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.appendFileSync(path.join(dir, `sandbox.${new Date().toISOString().slice(0, 10)}.log`), lines.map(l => l + '\n').join(''));
 }
 
 function lastMessagePath() {

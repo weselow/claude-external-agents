@@ -130,7 +130,8 @@ test('SKILL.md: names every key of the orchestrator commands', () => {
 
 test('SKILL.md: advises --repo only for the commands that take it', () => {
   const taking = Object.keys(COMMANDS).filter(c => 'repo' in (COMMANDS[c].flags ?? {}));
-  assert.deepEqual(taking.sort(), ['list', 'submit']);
+  // doctor --repo (CEA-20) is the folder to probe the sandbox on, not where tasks are found; the failure of a codex round names it.
+  assert.deepEqual(taking.sort(), ['doctor', 'list', 'submit']);
   const sentences = readSkill().split(/(?<=\.)\s/).filter(s => s.includes('--repo'));
   assert.ok(sentences.length > 0);
   for (const s of sentences) assert.match(s, /`submit` и `list`|`list` и `submit`|^- `list|--repo <путь>\]/, 'unscoped --repo advice: ' + s);

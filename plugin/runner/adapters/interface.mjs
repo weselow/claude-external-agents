@@ -71,6 +71,7 @@ export const ADAPTER_OPTIONS = Object.freeze(['disallow']);
  * @property {Record<string, string>} env    variables to set for this launch only (credentials, configs)
  * @property {'prompt'|'closed'} stdin       feed prompt.md bytes and close, or close stdin at once
  * @property {string[]} cleanup              files the runner removes in finally, whatever the outcome
+ * @property {boolean} [read_only]           the CLI cannot change files this launch: an empty diff is expected, no no_changes
  */
 
 /**
@@ -96,6 +97,7 @@ export const ADAPTER_OPTIONS = Object.freeze(['disallow']);
  * @property {string} [final_text]
  * @property {{status: string, reason: string|null, message: string|null}} [outcome]
  * @property {Warning[]} [warnings]
+ * @property {boolean} [stop]     the round cannot succeed (outcome says why): the worker stops the CLI at once
  */
 
 /**

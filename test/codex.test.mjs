@@ -127,6 +127,14 @@ test('check 29, codex doctor: sandbox_run runs `sandbox -- cmd /c exit 0` and pa
   assert.deepEqual(calls.find(a => a[0] === 'sandbox'), ['sandbox', '--', 'cmd', '/c', 'exit', '0']);
 });
 
+// R3: without --repo the probe has no write root, so it passes where a round fails (drive M:); it says so.
+test('CEA-20, codex doctor: without --repo sandbox_run says the folder of a task is not checked and names --repo', WINDOWS, t => {
+  const check = sandboxCheck(t, {});
+  assert.equal(check.ok, true, check.detail);
+  assert.match(check.detail, /not checked/);
+  assert.match(check.detail, /--repo/);
+});
+
 test('check 29, codex doctor: a sandbox that cannot start commands fails the check, with the way to repair it', WINDOWS, t => {
   const check = sandboxCheck(t, { sandbox: { text: LOCK_FAILED, exit: 1 } });
   assert.equal(check.ok, false);
@@ -144,6 +152,112 @@ test('check 29, codex doctor: a hung sandbox probe ends at the limit; the check 
 
 test('check 29, codex doctor: elsewhere than on Windows the probe is skipped, and passes', { skip: process.platform === 'win32' && 'checked on the other systems' }, t => {
   const check = sandboxCheck(t, { sandbox: { text: LOCK_FAILED, exit: 1 } });
+  assert.equal(check.ok, true);
+  assert.match(check.detail, /skipped/);
+});
+
+// CEA-20: doctor --repo tries the sandbox on the folder of the task: codex sets a write ACE on it and deny ACEs on its .git
+// (for a work tree also on .git/worktrees/<name>). On drive M: the user may not change permissions there (live run 2026-12-04).
+const SETUP_FAILED = 'windows sandbox failed: helper_unknown_error: setup refresh had errors';
+const repoCheck = (t, scenario, repo, extraEnv = {}) => codex.doctor({ settings: {}, repo, env: { CODEX_CLI_PATH: FAKE_CODEX, ...extraEnv,
+  AGENT_FAKE_SCENARIO: withScenario(t, scenario) } }).find(c => c.name === 'sandbox_repo');
+
+test('CEA-20, codex doctor: no repo — no sandbox_repo check', t => {
+  const checks = codex.doctor({ settings: {}, env: { CODEX_CLI_PATH: FAKE_CODEX, AGENT_FAKE_SCENARIO: withScenario(t, {}) } });
+  assert.equal(checks.some(c => c.name === 'sandbox_repo'), false);
+});
+
+test('CEA-20, codex doctor --repo: sandbox_repo writes a file in the sandbox of that folder (workspace profile) and passes', WINDOWS, t => {
+  const repo = tmpDir(t);
+  const service_record = path.join(tmpDir(t), 'service.jsonl');
+  const check = repoCheck(t, { service_record }, repo);
+  assert.equal(check.ok, true, check.detail);
+  assert.ok(check.detail.includes(repo), check.detail);
+  const calls = fs.readFileSync(service_record, 'utf8').trim().split('\n').map(l => JSON.parse(l)).filter(a => a[0] === 'sandbox');
+  const probe = calls.find(a => a.includes('-P'));
+  assert.deepEqual(probe.slice(0, 8), ['sandbox', '-P', ':workspace', '-C', repo, '--', 'cmd', '/c']);
+  assert.match(probe[8], /^echo ok> \S+ && del \S+$/);
+});
+
+// A repository with a work tree of a task in .worktrees/CEA-X, as the orchestrator makes them.
+function worktreeRepo(t) {
+  const main = tmpRepo(t);
+  const repo = path.join(main, '.worktrees', 'CEA-X');
+  git(main, 'worktree', 'add', '-q', '-b', 'CEA-X', repo);
+  return { main, repo };
+}
+
+test('CEA-20, codex doctor --repo: a refused setup names the folders from the sandbox log and the icacls command for the repository root', WINDOWS, t => {
+  const { main, repo } = worktreeRepo(t);
+  const home = tmpDir(t);
+  const gitdir = path.join(main, '.git', 'worktrees', 'CEA-X');
+  const log = [`[2026-12-04T19:56:12Z] write ACE grant failed on ${repo}: open ACL target for update`,
+    `[2026-12-04T19:56:12Z] deny ACE failed on ${path.join(repo, '.git')}: open deny ACL target for update`,
+    `[2026-12-04T19:56:12Z] deny ACE failed on ${gitdir}: open deny ACL target for update (READ_CONTROL | WRITE_DAC): access denied (os error 5)`,
+    // The summary line repeats the paths JSON-escaped: they are the same folders, named once.
+    `[2026-12-04T19:56:12Z] setup refresh completed with errors: ${JSON.stringify([`write ACE failed on ${repo}: open ACL target for update`])}`];
+  const check = repoCheck(t, { sandbox: { text: SETUP_FAILED, exit: 1, log } }, repo, { CODEX_HOME: home, USERDOMAIN: 'BOX', USERNAME: 'me' });
+  assert.equal(check.ok, false);
+  assert.ok(check.detail.includes(SETUP_FAILED), check.detail);
+  for (const p of [repo, path.join(repo, '.git'), gitdir]) assert.ok(check.detail.includes(p), `${p} in ${check.detail}`);
+  assert.equal(check.detail.includes(JSON.stringify(repo).slice(1, -1)), false, 'each folder once, not JSON-escaped again');
+  // R2: modify and WRITE_DAC — the right the user lacks — on the root of the repository, not full control.
+  assert.ok(check.detail.includes(`icacls "${main}" /grant "BOX\\me:(OI)(CI)(M,WDAC)"`), check.detail);
+  assert.match(check.detail, /elevated/);
+});
+
+// R1: a round running beside the probe writes its own "ACE failed on" lines to the same log.
+test('CEA-20, codex doctor --repo: folders outside the repository (a parallel round) are left out of the list and the command', WINDOWS, t => {
+  const { main, repo } = worktreeRepo(t);
+  const home = tmpDir(t);
+  const drive = path.parse(main).root;
+  const foreign = ['Q:\\other\\round', path.join(drive, 'elsewhere', 'b')];
+  const log = [`write ACE grant failed on ${foreign[0]}: open ACL target for update`,
+    `write ACE grant failed on ${repo}: open ACL target for update`,
+    `deny ACE failed on ${foreign[1]}\\.git: open deny ACL target for update`];
+  const check = repoCheck(t, { sandbox: { text: SETUP_FAILED, exit: 1, log } }, repo, { CODEX_HOME: home, USERDOMAIN: 'BOX', USERNAME: 'me' });
+  assert.equal(check.ok, false);
+  assert.ok(check.detail.includes(repo), check.detail);
+  for (const f of foreign) assert.equal(check.detail.includes(f), false, `${f} is not in ${check.detail}`);
+  assert.ok(check.detail.includes(`icacls "${main}" /grant "BOX\\me:(OI)(CI)(M,WDAC)"`), check.detail);
+});
+
+test('CEA-20, codex doctor --repo: only folders of other rounds in the log — no command with a folder, never "null" or a drive', WINDOWS, t => {
+  const { repo } = worktreeRepo(t);
+  const home = tmpDir(t);
+  const log = ['write ACE grant failed on Q:\\other\\round: open ACL target for update',
+    `write ACE grant failed on ${path.join(path.parse(repo).root, 'x')}: open ACL target for update`];
+  const check = repoCheck(t, { sandbox: { text: SETUP_FAILED, exit: 1, log } }, repo, { CODEX_HOME: home });
+  assert.equal(check.ok, false);
+  assert.doesNotMatch(check.detail, /other.round/);
+  assert.doesNotMatch(check.detail, /icacls "(?:null|[A-Za-z]:\\?)"/);
+  assert.match(check.detail, /\.sandbox/, 'points to the log of the sandbox');
+});
+
+test('CEA-20, codex doctor --repo: lines written to the log before the probe are not its failure', WINDOWS, t => {
+  const repo = tmpDir(t);
+  const home = tmpDir(t);
+  const old = path.join(home, '.sandbox', 'sandbox.2026-12-01.log');
+  fs.mkdirSync(path.dirname(old), { recursive: true });
+  fs.writeFileSync(old, 'write ACE grant failed on Q:\\old\\place: open ACL target for update\n');
+  const check = repoCheck(t, { sandbox: { text: SETUP_FAILED, exit: 1 } }, repo, { CODEX_HOME: home });
+  assert.equal(check.ok, false);
+  assert.doesNotMatch(check.detail, /old.place/);
+  assert.match(check.detail, /\.sandbox/, 'points to the log of the sandbox');
+});
+
+test('CEA-20, codex doctor --repo: a folder that does not exist fails the check without a probe', t => {
+  const repo = path.join(tmpDir(t), 'nope');
+  const service_record = path.join(tmpDir(t), 'service.jsonl');
+  const check = repoCheck(t, { service_record }, repo);
+  assert.equal(check.ok, false);
+  assert.ok(check.detail.includes(repo), check.detail);
+  const calls = fs.existsSync(service_record) ? fs.readFileSync(service_record, 'utf8') : '';
+  assert.doesNotMatch(calls, /":workspace"/);
+});
+
+test('CEA-20, codex doctor --repo: elsewhere than on Windows the probe is skipped, and passes', { skip: process.platform === 'win32' && 'checked on the other systems' }, t => {
+  const check = repoCheck(t, { sandbox: { text: SETUP_FAILED, exit: 1 } }, tmpDir(t));
   assert.equal(check.ok, true);
   assert.match(check.detail, /skipped/);
 });
@@ -314,17 +428,88 @@ test('check 26, codex finish: model_unavailable whatever the exit code; any othe
 });
 
 // CEA-13, check 28: ~/.codex/.sandbox-bin owned by Administrators, no command of the model starts (live run 2026-12-04).
+// CEA-19 R4: aggregated_output as the live CLI wrote it (LIVE-CODEX-2/r1, the user name replaced).
+const LIVE_LOCK = 'Failed to create unified exec process: helper_sandbox_lock_failed: lock sandbox bin dir C:\\Users\\u\\.codex\\.sandbox-bin failed: '
+  + 'SetNamedSecurityInfoW sandbox dir failed: 5';
+// zap-13/r1 and zap-13c/r1.
+const LIVE_REFRESH = 'Failed to create unified exec process: helper_unknown_error: setup refresh had errors';
 const lockFailed = (item = {}) => ({ print: { type: 'item.completed', item: { id: 'item_1', type: 'command_execution', command: 'pwsh -c ls', exit_code: -1,
-  aggregated_output: 'helper_sandbox_lock_failed: SetNamedSecurityInfoW failed: 5', status: 'failed', ...item } } });
+  aggregated_output: LIVE_LOCK, status: 'failed', ...item } } });
 
-test('check 28, codex parseLine: helper_sandbox_lock_failed in the output of a command is the warning sandbox_broken, once', () => {
+// CEA-19: the lines by which the sandbox of the CLI says it cannot start or write (live run of docs-rentgen 2026-12-04).
+// CEA-19 R1: only the form the CLI writes them in, at the start of a line of a command the sandbox did not run.
+const SANDBOX_LINES = [LIVE_LOCK, LIVE_REFRESH, 'helper_sandbox_lock_failed: SetNamedSecurityInfoW failed: 5', 'helper_unknown_error: setup refresh had errors',
+  'setup refresh had errors', 'Failed to write file M:\\repos\\x\\.worktrees\\bd-1\\.codex-tool-probe'];
+
+test('check 28, codex parseLine: each sandbox failure line in the output of a command fails the round as sandbox_setup, with the doctor hint', () => {
+  for (const text of SANDBOX_LINES) {
+    const state = {};
+    const first = codex.parseLine(line(lockFailed({ aggregated_output: text })), state);
+    assert.deepEqual([first.outcome.status, first.outcome.reason], ['failed', 'sandbox_setup'], text);
+    assert.ok(first.outcome.message.includes(text), text);
+    assert.match(first.outcome.message, /doctor --agent codex/);
+    codex.parseLine(line(ev.failed('turn ended')), state);
+    assert.equal(state.failure_reason, 'sandbox_setup', 'a plainer error after it does not overwrite it');
+  }
   const state = {};
-  const first = codex.parseLine(line(lockFailed()), state);
-  assert.equal(first.warnings.length, 1);
-  assert.equal(first.warnings[0].code, 'sandbox_broken');
-  assert.match(first.warnings[0].message, /\.sandbox-bin/);
-  assert.match(first.warnings[0].message, /doctor --agent codex/);
-  assert.equal(codex.parseLine(line(lockFailed()), state), null, 'a second failing command adds nothing');
+  codex.parseLine(line(lockFailed()), state);
+  assert.match(codex.parseLine(line(lockFailed()), state)?.outcome?.message ?? '', /\.sandbox-bin/, 'the lock failure keeps the hint about the directory');
+});
+
+test('CEA-19 R3, codex parseLine: a sandbox failure asks the worker to stop the CLI; other failures do not', () => {
+  assert.equal(codex.parseLine(line(lockFailed()), {}).stop, true);
+  assert.equal(codex.parseLine(line(ev.failed('model overloaded')), {}).stop, undefined);
+});
+
+// CEA-19 R1: real output that holds the same words — reading the module or its tests, a test log — is no sandbox failure.
+const OWN_SOURCES = [fs.readFileSync(path.join(pluginRoot, 'runner', 'adapters', 'codex.mjs'), 'utf8'),
+  fs.readFileSync(path.join(repoRoot, 'test', 'codex.test.mjs'), 'utf8')];
+const LOOKALIKES = [...OWN_SOURCES,
+  'plugin/runner/adapters/codex.mjs:34:const SANDBOX_FAILURES = [\'helper_sandbox_lock_failed\', \'setup refresh had errors\']',
+  '# logger: Failed to write file cache.json (EACCES), retrying\nok 12 - cache',
+  'Failed to write file cache.json (EACCES)'];
+
+test('CEA-19 R1, codex parseLine: the words of a sandbox failure in real output of a command are no failure', () => {
+  for (const aggregated_output of LOOKALIKES) {
+    for (const item of [{ exit_code: 0, status: 'completed' }, { exit_code: 1, status: 'failed' }]) {
+      const state = {};
+      assert.equal(codex.parseLine(line(lockFailed({ command: 'cat plugin/runner/adapters/codex.mjs', aggregated_output, ...item })), state), null,
+        `${item.status}: ${aggregated_output.slice(0, 80)}`);
+      assert.equal(state.failure, undefined);
+    }
+  }
+  const ran = lockFailed({ exit_code: 0, status: 'completed' });
+  assert.equal(codex.parseLine(line(ran), {}), null, 'a command that ran is not refused by the sandbox, whatever it printed');
+});
+
+// CEA-19 R4, R5: stderr.log as the live CLI wrote it — the router line of a refused command (LIVE-CODEX-2/r1, zap-13/r1), and the
+// output of the probe write after "Output:" (zap-13/r1).
+const routerLine = text => `2026-12-04T19:04:25.556833Z ERROR codex_core::tools::router: error=exec_command failed: CreateProcess { message: `
+  + `"Rejected(\\"${text}\\")" }`;
+const STDERR_SANDBOX = [routerLine(LIVE_LOCK), routerLine(LIVE_REFRESH),
+  '2026-12-04T19:04:46.512839Z ERROR codex_core::tools::router: error=Exit code: 1\nWall time: 1.8 seconds\nOutput:\n'
+  + 'Failed to write file M:\\repos\\x\\.worktrees\\bd-1\\.codex-tool-probe\n'];
+
+test('check 28, codex finish: a sandbox failure line in stderr is failed/sandbox_setup even at exit 0', t => {
+  for (const text of STDERR_SANDBOX) {
+    const o = finishWith(t, { lines: [ev.thread(), ev.message(reportJson()), ev.completed()], stderr: `${text}\n` });
+    assert.deepEqual([o.status, o.reason], ['failed', 'sandbox_setup'], text);
+    assert.match(o.message, /doctor --agent codex/);
+  }
+  const plain = finishWith(t, { lines: [ev.thread(), ev.message(reportJson()), ev.completed()], stderr: 'warn: Failed to write file cache.json\n' });
+  assert.equal(plain.status, 'completed', 'a write failure of another file is no sandbox failure');
+});
+
+// CEA-19 R5: a failed apply_patch quotes the lines of the patched file in stderr (zap-13d/r1, the text of codex.exe).
+test('CEA-19 R5, codex finish: stderr quoting the lines of a patched file with the same words is no sandbox failure', t => {
+  const quote = '2026-12-04T19:15:06.775913Z ERROR codex_core::tools::router: error=apply_patch verification failed: Failed to find expected lines in '
+    + 'M:\\repos\\x\\plugin\\runner\\adapters\\codex.mjs:\n';
+  const quoted = [...OWN_SOURCES, '// error code, "setup refresh had errors", or the failed write',
+    `  '${LIVE_REFRESH}',`, `const x = '${routerLine(LIVE_LOCK)}';`];
+  for (const lines of quoted) {
+    const o = finishWith(t, { lines: [ev.thread(), ev.message(reportJson()), ev.completed()], stderr: quote + lines + '\n' });
+    assert.equal(o.status, 'completed', lines.slice(0, 80));
+  }
 });
 
 test('check 28, codex parseLine: the same words in a command line or in the model\'s own text are no warning', () => {
@@ -385,10 +570,10 @@ test('codex finish: exit 0 without turn.completed is failed/no_result', t => {
 // ---- through the worker: checks 1 and 9 ----
 
 /** A task of agent codex in the store; its worktree is a temp repository; the CLI is fake-codex.mjs. */
-function setup(t, { statement = NASTY } = {}) {
+function setup(t, { statement = NASTY, config = DEFAULTS } = {}) {
   const handles = [];
   t.after(() => handles.forEach(h => h.close()));
-  const plugin = pluginCopy(t, { config: DEFAULTS });
+  const plugin = pluginCopy(t, { config });
   const repo = tmpRepo(t);
   const dir = tmpDir(t);
   const state = path.join(dir, 'state');
@@ -489,13 +674,44 @@ test('check 26 through the worker: an unavailable model ends the round as failed
   assert.equal(s.store.getRound('CEA-C', 1).reason, 'model_unavailable');
 });
 
-test('check 28 through the worker: a broken sandbox is a warning of the round, the round itself is judged by the CLI', t => {
+test('check 28 through the worker: a broken sandbox fails the round as sandbox_setup, though the CLI completed the turn', t => {
   const s = setup(t, { statement: 'x' });
   s.scenario([ev.thread(), lockFailed(), ev.message(reportJson(REPORT)), { last_message: reportJson() }, ev.completed()]);
   s.worker(s.open());
   const res = s.result(1);
-  assert.equal(res.status, 'completed');
-  assert.deepEqual(res.warnings.filter(w => w.code === 'sandbox_broken').map(w => w.code), ['sandbox_broken']);
+  assert.deepEqual([res.status, res.reason], ['failed', 'sandbox_setup']);
+  assert.match(res.message, /doctor --agent codex/);
+  assert.equal(s.store.getRound('CEA-C', 1).reason, 'sandbox_setup');
+});
+
+test('CEA-19 R3 through the worker: the CLI is stopped at the first sandbox failure, not at the end of the turn', t => {
+  const s = setup(t, { statement: 'x' });
+  // Not stopped, the CLI would sleep past the task limit (60 s): the round would be timeout, and late.txt would appear.
+  s.scenario([ev.thread(), lockFailed(), { sleep: 90000 }, { write: { path: 'late.txt', content: '1' } }, ev.message(reportJson(REPORT)), ev.completed()]);
+  s.worker(s.open());
+  const res = s.result(1);
+  assert.deepEqual([res.status, res.reason], ['failed', 'sandbox_setup']);
+  assert.match(res.message, /doctor --agent codex/);
+  assert.equal(fs.existsSync(path.join(s.repo, 'late.txt')), false, 'the rest of the turn never ran');
+  assert.match(fs.readFileSync(res.paths.runner_log, 'utf8'), /cli\.stop.*sandbox_setup/);
+});
+
+// CEA-19 R2: a read-only sandbox changes no file by design; an empty diff there is no warning.
+const withSandbox = sandbox => ({ ...DEFAULTS, agents: { ...DEFAULTS.agents, codex: { ...DEFAULTS.agents?.codex, sandbox } } });
+for (const [sandbox, expected] of [['read-only', 0], ['workspace-write', 1]]) {
+  test(`CEA-19 R2 through the worker: an empty diff in the ${sandbox} sandbox gives ${expected} no_changes`, t => {
+    const s = setup(t, { statement: 'x', config: withSandbox(sandbox) });
+    s.scenario([ev.thread(), ev.message(reportJson(REPORT)), { last_message: reportJson() }, ev.completed()]);
+    s.worker(s.open());
+    const res = s.result(1);
+    assert.equal(res.status, 'completed', res.message);
+    assert.equal(res.warnings.filter(w => w.code === 'no_changes').length, expected, JSON.stringify(res.warnings));
+  });
+}
+
+test('CEA-19 R2, codex prepareLaunch: read_only is true only in the read-only sandbox', t => {
+  assert.equal(codex.prepareLaunch(launchCtx(t, { settings: { sandbox: 'read-only' } })).read_only, true);
+  assert.equal(codex.prepareLaunch(launchCtx(t, {})).read_only, false);
 });
 
 // ---- check 20 with the shipped config/models.json ----
