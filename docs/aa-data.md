@@ -2,7 +2,7 @@
 
 Составлено 2026-12-04 из разбора сессии. Зачем: внешняя оценка качества моделей
 (Индекс интеллекта и отдельные замеры) — запасной слой к нашим замерам
-(`model-guide.md`, `model-ratings.md`, обзор публичных замеров —
+(`../plugin/docs/model-guide.md`, `model-ratings.md`, обзор публичных замеров —
 `notes/2026-12-03-public-benchmarks.md`). В дампе все 776 моделей сразу:
 имя, усилие (effort), Intelligence Index, capability-индексы, цены, скорость.
 
@@ -121,7 +121,7 @@ Data API (`https://artificialanalysis.ai/data-api/docs`): REST с базой
 
 Таблицу по нашим моделям и уровням усилия печатает
 `node tools/model-quality/aa-query.mjs` (строка AA у модели — поле `aa_slug`
-в `config/models.json`). Обновить цифры: сначала
+в `plugin/config/models.json`). Обновить цифры: сначала
 `node tools/model-quality/aa-extract.mjs tools/model-quality`, затем aa-query.
 Индекс — только ориентир, наши замеры (`docs/model-ratings.md`) главнее.
 

@@ -5,15 +5,15 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { mergeConfig, readJsonFile } from '../lib/config.mjs';
-import { repoLock } from '../lib/git.mjs';
-import { isAlive, killTree } from '../lib/proc.mjs';
-import { openStore } from '../lib/store.mjs';
+import { mergeConfig, readJsonFile } from '../plugin/runner/lib/config.mjs';
+import { repoLock } from '../plugin/runner/lib/git.mjs';
+import { isAlive, killTree } from '../plugin/runner/lib/proc.mjs';
+import { openStore } from '../plugin/runner/lib/store.mjs';
 import { NASTY, NASTY_NORMALIZED, REPORT } from './fixtures.mjs';
-import { cleanEnv, git, pluginCopy, repoRoot, runCli, tmpDir, tmpRepo } from './helpers.mjs';
+import { cleanEnv, git, pluginCopy, pluginRoot, repoRoot, runCli, tmpDir, tmpRepo } from './helpers.mjs';
 
-const FAKE_CLI = path.join(repoRoot, 'runner', 'test', 'fake-cli.mjs');
-const DEFAULTS = readJsonFile(path.join(repoRoot, 'config', 'config.json'));
+const FAKE_CLI = path.join(repoRoot, 'test', 'fake-cli.mjs');
+const DEFAULTS = readJsonFile(path.join(pluginRoot, 'config', 'config.json'));
 const ID = 'CEA-77';
 const MODEL_A = 'fake/model-a';
 const MODEL_B = 'fake/model-b';
@@ -704,7 +704,7 @@ test('submit (R6): a replaced slow submit removes its own branch and worktree wh
 });
 
 test('prepare_lost (R1): nextAction of an open task without rounds past the limit is abort, with the prepare_lost warning', async () => {
-  const { nextAction, prepareLostWarnings } = await import('../lib/commands/status.mjs');
+  const { nextAction, prepareLostWarnings } = await import('../plugin/runner/lib/commands/status.mjs');
   const old = { state: 'open', created_at: new Date(Date.now() - 200_000).toISOString() };
   const young = { state: 'open', created_at: new Date().toISOString() };
   assert.equal(nextAction(old, null, {}), 'abort');

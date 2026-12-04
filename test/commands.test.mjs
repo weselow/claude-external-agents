@@ -69,7 +69,7 @@ test('submit: a missing statement file is bad_args before anything is created', 
 });
 
 test('submit: valid inputs pass validation — model and effort resolved, --disallow allowed for glm', async t => {
-  const { validate } = await import('../lib/commands/submit.mjs');
+  const { validate } = await import('../plugin/runner/lib/commands/submit.mjs');
   const s = submitSetup(t);
   const out = await validate({ agent: 'glm', disallow: 'Bash', effort: 'max', statement: s.statement }, { models: () => MODELS, env: {} });
   assert.deepEqual({ model: out.model, effort: out.effort }, { model: 'acc/GLM-5.4', effort: 'max' });

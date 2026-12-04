@@ -1,20 +1,20 @@
-// Agent module codex (docs/spec.md, section 13 and appendix А) against a stand-in CLI: runner/test/fake-codex.mjs.
+// Agent module codex (docs/spec.md, section 13 and appendix А) against a stand-in CLI: test/fake-codex.mjs.
 // The real model never runs here: the live run is CEA-7.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import * as codex from '../adapters/codex.mjs';
-import { loadModels, resolveModel } from '../lib/agents.mjs';
-import { mergeConfig, readJsonFile } from '../lib/config.mjs';
-import { openStore } from '../lib/store.mjs';
+import * as codex from '../plugin/runner/adapters/codex.mjs';
+import { loadModels, resolveModel } from '../plugin/runner/lib/agents.mjs';
+import { mergeConfig, readJsonFile } from '../plugin/runner/lib/config.mjs';
+import { openStore } from '../plugin/runner/lib/store.mjs';
 import { NASTY, NASTY_NORMALIZED, REPORT } from './fixtures.mjs';
-import { git, pluginCopy, repoRoot, runCli, tmpDir, tmpRepo } from './helpers.mjs';
+import { git, pluginCopy, pluginRoot, repoRoot, runCli, tmpDir, tmpRepo } from './helpers.mjs';
 
-const FAKE_CODEX = path.join(repoRoot, 'runner', 'test', 'fake-codex.mjs');
-const SCHEMA = path.join(repoRoot, 'templates', 'report.schema.json');
-const DEFAULTS = readJsonFile(path.join(repoRoot, 'config', 'config.json'));
-const SHIPPED_MODELS = loadModels(path.join(repoRoot, 'config', 'models.json'));
+const FAKE_CODEX = path.join(repoRoot, 'test', 'fake-codex.mjs');
+const SCHEMA = path.join(pluginRoot, 'templates', 'report.schema.json');
+const DEFAULTS = readJsonFile(path.join(pluginRoot, 'config', 'config.json'));
+const SHIPPED_MODELS = loadModels(path.join(pluginRoot, 'config', 'models.json'));
 const THREAD = '0199a213-81c0-7800-8aa1-bbab2a035a53';
 const MODEL = 'gpt-6-sol';
 const FORBIDDEN = ['--last', '--ephemeral', '--worktree', '--skip-git-repo-check', '--dangerously-bypass-approvals-and-sandbox',

@@ -2,11 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { buildPrompt, normalizeText, parseReport, loadReportSchema, validateReport } from '../lib/prompt.mjs';
+import { buildPrompt, normalizeText, parseReport, loadReportSchema, validateReport } from '../plugin/runner/lib/prompt.mjs';
 import { NASTY, NASTY_NORMALIZED, REPORT } from './fixtures.mjs';
-import { repoRoot, tmpDir } from './helpers.mjs';
+import { pluginRoot, tmpDir } from './helpers.mjs';
 
-const TEMPLATES = path.join(repoRoot, 'templates');
+const TEMPLATES = path.join(pluginRoot, 'templates');
 
 test('normalizeText: strips one leading BOM and turns CRLF into LF, nothing else', () => {
   assert.equal(normalizeText(NASTY), NASTY_NORMALIZED);

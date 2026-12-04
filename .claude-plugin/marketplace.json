@@ -9,7 +9,7 @@
   "plugins": [
     {
       "name": "external-agents",
-      "source": "./",
+      "source": "./plugin",
       "description": "Навык agent-task: задачи сторонним агентам из Claude Code."
     }
   ]

@@ -1,22 +1,23 @@
-// Agent module glm (docs/spec.md, section 13 and appendix Б) against a stand-in CLI: runner/test/fake-zcode.mjs.
+// Agent module glm (docs/spec.md, section 13 and appendix Б) against a stand-in CLI: test/fake-zcode.mjs.
 // The real model never runs here: the live run is CEA-7. Checks of section 14 for glm: 1, 2, 9, 11, 20, 22.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import * as glm from '../adapters/glm.mjs';
-import { windowsCommandLineLength, WINDOWS_COMMAND_LINE_MAX } from '../adapters/common.mjs';
-import { loadModels, resolveModel } from '../lib/agents.mjs';
-import { mergeConfig, readJsonFile } from '../lib/config.mjs';
-import { isAlive, killTree } from '../lib/proc.mjs';
-import { openStore } from '../lib/store.mjs';
+import * as glm from '../plugin/runner/adapters/glm.mjs';
+import { windowsCommandLineLength, WINDOWS_COMMAND_LINE_MAX } from '../plugin/runner/adapters/common.mjs';
+import { loadModels, resolveModel } from '../plugin/runner/lib/agents.mjs';
+import { mergeConfig, readJsonFile } from '../plugin/runner/lib/config.mjs';
+import { isAlive, killTree } from '../plugin/runner/lib/proc.mjs';
+import { openStore } from '../plugin/runner/lib/store.mjs';
 import { NASTY, NASTY_NORMALIZED, REPORT } from './fixtures.mjs';
-import { cleanEnv, git, pluginCopy, repoRoot, runCli, tmpDir, tmpRepo } from './helpers.mjs';
+import { cleanEnv, git, pluginCopy, pluginRoot, repoRoot, runCli, tmpDir, tmpRepo } from './helpers.mjs';
 
-const FAKE_ZCODE = path.join(repoRoot, 'runner', 'test', 'fake-zcode.mjs');
-const DEFAULTS = readJsonFile(path.join(repoRoot, 'config', 'config.json'));
-const SHIPPED_MODELS = loadModels(path.join(repoRoot, 'config', 'models.json'));
+const FAKE_ZCODE = path.join(repoRoot, 'test', 'fake-zcode.mjs');
+const ZCLI = path.join(pluginRoot, 'tools', 'zcli', 'zcli.cmd');
+const DEFAULTS = readJsonFile(path.join(pluginRoot, 'config', 'config.json'));
+const SHIPPED_MODELS = loadModels(path.join(pluginRoot, 'config', 'models.json'));
 const PROVIDER = 'account:zai-individual-coding-plan';
 const MODEL = `${PROVIDER}/GLM-5.4`;
 const FLASH = `${PROVIDER}/GLM-5.3-Flash`;
@@ -167,7 +168,7 @@ test('glm doctor: no login files, no configs, no CLI — failed checks naming th
   assert.equal(c.cli.ok, false);
   assert.equal(c.login.ok, false);
   assert.ok(c.login.detail.includes(z.credentials));
-  assert.match(c.login.detail, /zcli\.cmd login zai/);
+  assert.ok(c.login.detail.includes(ZCLI + ' login zai'), c.login.detail);
   assert.equal(c.personal_config.ok, false);
   assert.equal(c.builtin_config.ok, false);
   const broken = zcodeHome(t, { personal: '{ nope' });
@@ -371,7 +372,7 @@ test('check 27, glm finish: project_token_login_failed in stderr is failed/login
   const o = finishWith(t, { lines: [ev.title()], exit_code: 1, stderr: 'ZCode Built-in updated 50 source=CDN\n' + LOGIN_ERROR + '\n' });
   assert.deepEqual([o.status, o.reason, o.session_id], ['failed', 'login_required', SESSION]);
   assert.ok(o.message.includes(LOGIN_ERROR), 'the CLI text stays: ' + o.message);
-  assert.match(o.message, /tools\/zcli\/zcli\.cmd login zai/);
+  assert.ok(o.message.includes(ZCLI + ' login zai'), 'the absolute path of the shipped zcli: ' + o.message);
 });
 
 test('check 27, glm finish: the same code in a turn.failed event is login_required, with any exit code', t => {

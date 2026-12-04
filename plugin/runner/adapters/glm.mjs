@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { envValue, isFile, probeCli, windowsCommandLineLength, WINDOWS_COMMAND_LINE_MAX } from './common.mjs';
 
 const CHECKED_VERSION = '0.18.3';
@@ -23,8 +24,10 @@ const INFO_LINE = /^ZCode Built-in updated\b/;
 // Live run 2026-12-04: the login files were there, the token of the CLI login had expired. The first request to the model
 // failed with this code, in stderr or in an error event; "doctor" sees only the files.
 const LOGIN_FAILED = 'project_token_login_failed';
+// The zcli wrapper ships with the plugin; its absolute path works wherever the plugin is installed.
+const ZCLI = fileURLToPath(new URL('../../tools/zcli/zcli.cmd', import.meta.url));
 const LOGIN_HINT = 'the CLI login is not valid (the login files exist, but the token does not work): sign in again with '
-  + 'tools/zcli/zcli.cmd login zai (a browser opens)';
+  + `${ZCLI} login zai (a browser opens)`;
 
 /** @type {{disallow: boolean}} */
 export const supports = Object.freeze({ disallow: true });
@@ -158,7 +161,7 @@ function loginCheck(settings, env) {
   const { credentials, secret } = zcodePaths(env, settings);
   const missing = [credentials, secret].filter(f => !isFile(f));
   return missing.length
-    ? { name: 'login', ok: false, detail: `missing ${missing.join(', ')}; sign in once: tools\\zcli\\zcli.cmd login zai` }
+    ? { name: 'login', ok: false, detail: `missing ${missing.join(', ')}; sign in once: ${ZCLI} login zai` }
     : { name: 'login', ok: true, detail: `${credentials}, ${secret}` };
 }
 

@@ -5,19 +5,19 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { COMMANDS } from '../lib/cli.mjs';
-import { mergeConfig, readJsonFile } from '../lib/config.mjs';
+import { COMMANDS } from '../plugin/runner/lib/cli.mjs';
+import { mergeConfig, readJsonFile } from '../plugin/runner/lib/config.mjs';
 import { REPORT } from './fixtures.mjs';
-import { git, pluginCopy, repoRoot, runCli, tmpDir, tmpRepo, workersGone } from './helpers.mjs';
+import { git, pluginCopy, pluginRoot, repoRoot, runCli, tmpDir, tmpRepo, workersGone } from './helpers.mjs';
 
-const SKILL_DIR = path.join(repoRoot, 'skills', 'agent-task');
+const SKILL_DIR = path.join(pluginRoot, 'skills', 'agent-task');
 const SKILL = path.join(SKILL_DIR, 'SKILL.md');
 const ROOT_VAR = '${CLAUDE_PLUGIN_ROOT}';
 // How the skill tells the orchestrator to call the runner; the examples then write just "agent-task".
 const INVOCATION = 'node "' + ROOT_VAR + '/runner/agent-task.mjs"';
-const FAKE_CLI = path.join(repoRoot, 'runner', 'test', 'fake-cli.mjs');
-const DEFAULTS = readJsonFile(path.join(repoRoot, 'config', 'config.json'));
-const REAL_MODELS = readJsonFile(path.join(repoRoot, 'config', 'models.json'));
+const FAKE_CLI = path.join(repoRoot, 'test', 'fake-cli.mjs');
+const DEFAULTS = readJsonFile(path.join(pluginRoot, 'config', 'config.json'));
+const REAL_MODELS = readJsonFile(path.join(pluginRoot, 'config', 'models.json'));
 const REAL_AGENTS = ['codex', 'glm'];
 const CLOSING = ['accept', 'abort'];
 const MAX_CHARS = 6000;
@@ -139,20 +139,27 @@ test('SKILL.md: advises --repo only for the commands that take it', () => {
 test('SKILL.md: every plugin path it names exists', () => {
   const paths = [...readSkill().matchAll(/\$\{CLAUDE_PLUGIN_ROOT\}\/([^\s"\x60)]+)/g)].map(m => m[1]);
   assert.ok(paths.length > 0);
-  for (const p of paths) assert.ok(fs.existsSync(path.join(repoRoot, p)), 'missing in the plugin: ' + p);
+  for (const p of paths) assert.ok(fs.existsSync(path.join(pluginRoot, p)), 'missing in the plugin: ' + p);
 });
 
 test('plugin manifest lets Claude Code find the skill', () => {
-  const manifest = readJsonFile(path.join(repoRoot, '.claude-plugin', 'plugin.json'));
+  const manifest = readJsonFile(path.join(pluginRoot, '.claude-plugin', 'plugin.json'));
   assert.match(manifest.name, /^[a-z0-9]+(-[a-z0-9]+)*$/);
   // Claude Code refuses to load a third-party plugin whose name passes for Anthropic's own (claude plugin validate).
   assert.doesNotMatch(manifest.name, /^(claude|anthropics?|cc-plugin)(-|$)/, 'reserved plugin name: ' + manifest.name);
   // Without a "skills" key Claude Code scans skills/ by default; a "skills" key adds to that scan.
   const extra = [].concat(manifest.skills ?? []);
-  for (const p of extra) assert.ok(fs.existsSync(path.join(repoRoot, p)), 'skills path missing: ' + p);
+  for (const p of extra) assert.ok(fs.existsSync(path.join(pluginRoot, p)), 'skills path missing: ' + p);
   assert.ok(fs.existsSync(SKILL), 'skills/agent-task/SKILL.md');
   const market = readJsonFile(path.join(repoRoot, '.claude-plugin', 'marketplace.json'));
-  assert.ok(market.plugins.some(p => p.name === manifest.name && p.source === './'), 'marketplace entry points at the repository root');
+  assert.ok(market.plugins.some(p => p.name === manifest.name && p.source === './plugin'), 'marketplace entry points at plugin/');
+});
+
+// CEA-16: the marketplace installs plugin/ only, so the developer's files must stay outside it.
+test('plugin/ holds no tests, source archives or data tables', () => {
+  const files = fs.readdirSync(pluginRoot, { recursive: true }).map(f => f.split(path.sep).join('/'));
+  const stray = files.filter(f => /(^|\/)test(\/|$)|\.test\.mjs$|^docs\/sources(\/|$)|\.csv$|fake-(cli|codex|zcode)\.mjs$/.test(f));
+  assert.deepEqual(stray, []);
 });
 
 test('SKILL.md examples cover the orchestrator commands', () => {

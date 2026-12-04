@@ -4,13 +4,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { mergeConfig, readJsonFile } from '../lib/config.mjs';
-import { samePath } from '../lib/git.mjs';
+import { mergeConfig, readJsonFile } from '../plugin/runner/lib/config.mjs';
+import { samePath } from '../plugin/runner/lib/git.mjs';
 import { REPORT } from './fixtures.mjs';
-import { git, pluginCopy, repoRoot, runCli, tmpDir, tmpRepo, workersGone } from './helpers.mjs';
+import { git, pluginCopy, pluginRoot, repoRoot, runCli, tmpDir, tmpRepo, workersGone } from './helpers.mjs';
 
-const FAKE_CLI = path.join(repoRoot, 'runner', 'test', 'fake-cli.mjs');
-const DEFAULTS = readJsonFile(path.join(repoRoot, 'config', 'config.json'));
+const FAKE_CLI = path.join(repoRoot, 'test', 'fake-cli.mjs');
+const DEFAULTS = readJsonFile(path.join(pluginRoot, 'config', 'config.json'));
 const MODELS = { fake: { default: 'fake/model-a', models: [
   { id: 'fake/model-a', aliases: ['a'], reasoning_levels: ['low', 'high'], default_level: 'high', enabled: true }] } };
 const reportText = 'Done.\n\x60\x60\x60json\n' + JSON.stringify(REPORT) + '\n\x60\x60\x60\n';

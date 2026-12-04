@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { resolveStateRoot, userConfigPath, loadConfig } from '../lib/config.mjs';
-import { tmpDir, repoRoot } from './helpers.mjs';
+import { resolveStateRoot, userConfigPath, loadConfig } from '../plugin/runner/lib/config.mjs';
+import { tmpDir, pluginRoot } from './helpers.mjs';
 
 test('state root: AGENT_TASK_STATE_DIR wins and is made absolute', () => {
   const root = resolveStateRoot({ AGENT_TASK_STATE_DIR: 'rel/state', LOCALAPPDATA: 'C:\\L' }, 'win32', 'C:\\H');
@@ -29,7 +29,7 @@ test('user config path: AGENT_TASK_CONFIG, else <state_root>/config.json', () =>
 });
 
 test('config: shipped defaults match spec section 11', () => {
-  const { values } = loadConfig({ pluginRoot: repoRoot, env: {}, stateRoot: '/nonexistent-state' });
+  const { values } = loadConfig({ pluginRoot, env: {}, stateRoot: '/nonexistent-state' });
   assert.equal(values.timeout_sec, 3600);
   assert.equal(values.stall_timeout_sec, 0);
   assert.equal(values.verify_timeout_sec, 900);
@@ -49,7 +49,7 @@ test('config: user layer goes over defaults, nested objects merge, arrays replac
   fs.writeFileSync(path.join(state, 'config.json'), '\uFEFF' + JSON.stringify({
     max_rounds: 7, env_keep: ['HTTP_PROXY'], agents: { codex: { sandbox: 'read-only' } },
   }).replace(/,/g, ',\r\n'));
-  const { values, userPath, userLoaded } = loadConfig({ pluginRoot: repoRoot, env: {}, stateRoot: state });
+  const { values, userPath, userLoaded } = loadConfig({ pluginRoot, env: {}, stateRoot: state });
   assert.equal(values.max_rounds, 7);
   assert.equal(values.timeout_sec, 3600);
   assert.deepEqual(values.env_keep, ['HTTP_PROXY']);
@@ -64,13 +64,13 @@ test('config: AGENT_TASK_CONFIG points to the user file; a missing explicit file
   const dir = tmpDir(t);
   const file = path.join(dir, 'u.json');
   fs.writeFileSync(file, JSON.stringify({ timeout_sec: 60 }));
-  assert.equal(loadConfig({ pluginRoot: repoRoot, env: { AGENT_TASK_CONFIG: file }, stateRoot: dir }).values.timeout_sec, 60);
-  assert.throws(() => loadConfig({ pluginRoot: repoRoot, env: { AGENT_TASK_CONFIG: path.join(dir, 'none.json') }, stateRoot: dir }),
+  assert.equal(loadConfig({ pluginRoot, env: { AGENT_TASK_CONFIG: file }, stateRoot: dir }).values.timeout_sec, 60);
+  assert.throws(() => loadConfig({ pluginRoot, env: { AGENT_TASK_CONFIG: path.join(dir, 'none.json') }, stateRoot: dir }),
     e => e.code === 'internal' && e.message.includes('none.json'));
 });
 
 test('config: missing default user file means defaults only', t => {
-  const { userLoaded } = loadConfig({ pluginRoot: repoRoot, env: {}, stateRoot: tmpDir(t) });
+  const { userLoaded } = loadConfig({ pluginRoot, env: {}, stateRoot: tmpDir(t) });
   assert.equal(userLoaded, false);
 });
 
@@ -78,10 +78,10 @@ test('config: invalid JSON and wrong types fail with the file path', t => {
   const dir = tmpDir(t);
   const file = path.join(dir, 'config.json');
   fs.writeFileSync(file, '{ nope');
-  assert.throws(() => loadConfig({ pluginRoot: repoRoot, env: {}, stateRoot: dir }), e => e.code === 'internal' && e.message.includes(file));
+  assert.throws(() => loadConfig({ pluginRoot, env: {}, stateRoot: dir }), e => e.code === 'internal' && e.message.includes(file));
   for (const bad of [{ timeout_sec: 0 }, { stall_timeout_sec: -1 }, { max_rounds: '5' }, { env_keep: 'X' },
     { git_identity: { name: 'a' } }, { worktrees_root: 5 }, { agents: [] }, { worker_launch: 'schtasks' }, []]) {
     fs.writeFileSync(file, JSON.stringify(bad));
-    assert.throws(() => loadConfig({ pluginRoot: repoRoot, env: {}, stateRoot: dir }), e => e.code === 'internal' && e.message.includes(file), JSON.stringify(bad));
+    assert.throws(() => loadConfig({ pluginRoot, env: {}, stateRoot: dir }), e => e.code === 'internal' && e.message.includes(file), JSON.stringify(bad));
   }
 });

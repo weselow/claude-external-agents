@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { parseArgs, main } from '../lib/cli.mjs';
-import { EXIT_CODES } from '../lib/errors.mjs';
+import { parseArgs, main } from '../plugin/runner/lib/cli.mjs';
+import { EXIT_CODES } from '../plugin/runner/lib/errors.mjs';
 import { tmpDir, runCli } from './helpers.mjs';
 
 const cwd = path.resolve('/work');
