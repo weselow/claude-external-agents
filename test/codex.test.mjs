@@ -127,6 +127,14 @@ test('check 29, codex doctor: sandbox_run runs `sandbox -- cmd /c exit 0` and pa
   assert.deepEqual(calls.find(a => a[0] === 'sandbox'), ['sandbox', '--', 'cmd', '/c', 'exit', '0']);
 });
 
+// R3: without --repo the probe has no write root, so it passes where a round fails (drive M:); it says so.
+test('CEA-20, codex doctor: without --repo sandbox_run says the folder of a task is not checked and names --repo', WINDOWS, t => {
+  const check = sandboxCheck(t, {});
+  assert.equal(check.ok, true, check.detail);
+  assert.match(check.detail, /not checked/);
+  assert.match(check.detail, /--repo/);
+});
+
 test('check 29, codex doctor: a sandbox that cannot start commands fails the check, with the way to repair it', WINDOWS, t => {
   const check = sandboxCheck(t, { sandbox: { text: LOCK_FAILED, exit: 1 } });
   assert.equal(check.ok, false);
@@ -171,10 +179,16 @@ test('CEA-20, codex doctor --repo: sandbox_repo writes a file in the sandbox of 
   assert.match(probe[8], /^echo ok> \S+ && del \S+$/);
 });
 
-test('CEA-20, codex doctor --repo: a refused setup names the folders from the sandbox log and the icacls command for their common folder', WINDOWS, t => {
-  const main = tmpDir(t);
+// A repository with a work tree of a task in .worktrees/CEA-X, as the orchestrator makes them.
+function worktreeRepo(t) {
+  const main = tmpRepo(t);
   const repo = path.join(main, '.worktrees', 'CEA-X');
-  fs.mkdirSync(repo, { recursive: true });
+  git(main, 'worktree', 'add', '-q', '-b', 'CEA-X', repo);
+  return { main, repo };
+}
+
+test('CEA-20, codex doctor --repo: a refused setup names the folders from the sandbox log and the icacls command for the repository root', WINDOWS, t => {
+  const { main, repo } = worktreeRepo(t);
   const home = tmpDir(t);
   const gitdir = path.join(main, '.git', 'worktrees', 'CEA-X');
   const log = [`[2026-12-04T19:56:12Z] write ACE grant failed on ${repo}: open ACL target for update`,
@@ -187,8 +201,37 @@ test('CEA-20, codex doctor --repo: a refused setup names the folders from the sa
   assert.ok(check.detail.includes(SETUP_FAILED), check.detail);
   for (const p of [repo, path.join(repo, '.git'), gitdir]) assert.ok(check.detail.includes(p), `${p} in ${check.detail}`);
   assert.equal(check.detail.includes(JSON.stringify(repo).slice(1, -1)), false, 'each folder once, not JSON-escaped again');
-  assert.ok(check.detail.includes(`icacls "${main}" /grant "BOX\\me:(OI)(CI)F"`), check.detail);
+  // R2: modify and WRITE_DAC — the right the user lacks — on the root of the repository, not full control.
+  assert.ok(check.detail.includes(`icacls "${main}" /grant "BOX\\me:(OI)(CI)(M,WDAC)"`), check.detail);
   assert.match(check.detail, /elevated/);
+});
+
+// R1: a round running beside the probe writes its own "ACE failed on" lines to the same log.
+test('CEA-20, codex doctor --repo: folders outside the repository (a parallel round) are left out of the list and the command', WINDOWS, t => {
+  const { main, repo } = worktreeRepo(t);
+  const home = tmpDir(t);
+  const drive = path.parse(main).root;
+  const foreign = ['Q:\\other\\round', path.join(drive, 'elsewhere', 'b')];
+  const log = [`write ACE grant failed on ${foreign[0]}: open ACL target for update`,
+    `write ACE grant failed on ${repo}: open ACL target for update`,
+    `deny ACE failed on ${foreign[1]}\\.git: open deny ACL target for update`];
+  const check = repoCheck(t, { sandbox: { text: SETUP_FAILED, exit: 1, log } }, repo, { CODEX_HOME: home, USERDOMAIN: 'BOX', USERNAME: 'me' });
+  assert.equal(check.ok, false);
+  assert.ok(check.detail.includes(repo), check.detail);
+  for (const f of foreign) assert.equal(check.detail.includes(f), false, `${f} is not in ${check.detail}`);
+  assert.ok(check.detail.includes(`icacls "${main}" /grant "BOX\\me:(OI)(CI)(M,WDAC)"`), check.detail);
+});
+
+test('CEA-20, codex doctor --repo: only folders of other rounds in the log — no command with a folder, never "null" or a drive', WINDOWS, t => {
+  const { repo } = worktreeRepo(t);
+  const home = tmpDir(t);
+  const log = ['write ACE grant failed on Q:\\other\\round: open ACL target for update',
+    `write ACE grant failed on ${path.join(path.parse(repo).root, 'x')}: open ACL target for update`];
+  const check = repoCheck(t, { sandbox: { text: SETUP_FAILED, exit: 1, log } }, repo, { CODEX_HOME: home });
+  assert.equal(check.ok, false);
+  assert.doesNotMatch(check.detail, /other.round/);
+  assert.doesNotMatch(check.detail, /icacls "(?:null|[A-Za-z]:\\?)"/);
+  assert.match(check.detail, /\.sandbox/, 'points to the log of the sandbox');
 });
 
 test('CEA-20, codex doctor --repo: lines written to the log before the probe are not its failure', WINDOWS, t => {

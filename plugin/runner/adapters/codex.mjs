@@ -2,6 +2,7 @@
 // codex-cli 0.160.0; the fields of --json events, the exit codes and the reported model are open until the
 // live run (section 15, questions 1-5), so outcomes follow the preliminary table of appendix А.
 // Types: runner/adapters/interface.mjs.
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -134,12 +135,15 @@ function cliChecks(env) {
   ] };
 }
 
+// CEA-20, R3: this probe has no write root, so it passes on drive M: where a round fails; only --repo tries the folder of a task.
+const NO_REPO = 'the folder of a task is not checked: add --repo <work tree of the task>';
+
 /** Whether a command can start in the sandbox of the CLI (no model, no tokens). Windows only: elsewhere there is nothing to probe. */
-function sandboxRun(script, env) {
+function sandboxRun(script, env, repo) {
   if (!script) return { name: 'sandbox_run', ok: false, detail: 'skipped: no codex CLI' };
   if (process.platform !== 'win32') return { name: 'sandbox_run', ok: true, detail: 'skipped: the sandbox probe runs on Windows only' };
   const r = probe(script, SANDBOX_PROBE, env);
-  return r.ok ? { name: 'sandbox_run', ok: true, detail: 'a command starts in the sandbox' }
+  return r.ok ? { name: 'sandbox_run', ok: true, detail: `a command starts in the sandbox${repo === undefined ? `; ${NO_REPO}` : ''}` }
     : { name: 'sandbox_run', ok: false, detail: `${r.text}; ${SANDBOX_HINT}` };
 }
 
@@ -171,26 +175,36 @@ function failedFolders(dir, mark) {
   return [...new Set(text.split(/\r?\n/).map(l => l.match(ACE_FAILED)?.[1]?.replace(/\\\\/g, '\\')).filter(Boolean))];
 }
 
-/** The deepest folder holding all the paths (case-insensitive on Windows), or null. */
-function commonFolder(paths) {
-  const same = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
-  const [first, ...rest] = paths.map(p => path.resolve(p).split(path.sep));
-  if (!first) return null;
-  let n = first.length;
-  for (const parts of rest) {
-    let i = 0;
-    while (i < Math.min(n, parts.length) && same(first[i], parts[i])) i++;
-    n = i;
-  }
-  return n ? first.slice(0, n).join(path.sep) || path.sep : null;
+const within = (child, parent) => {
+  const rel = path.relative(parent, child);
+  return !rel.startsWith('..') && !path.isAbsolute(rel);
+};
+
+/**
+ * The folders the setup touches for repo — the folder, its work tree and git dir (.git/worktrees/<name> for a work tree) —
+ * and the root of the repository, the folder of the common .git. Not a git repository: the folder alone.
+ */
+function repoFolders(repo) {
+  const own = path.resolve(repo);
+  const r = spawnSync('git', ['-C', repo, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--absolute-git-dir', '--git-common-dir'],
+    { encoding: 'utf8', windowsHide: true });
+  const [top, gitDir, common] = r.status === 0 ? r.stdout.trim().split(/\r?\n/).map(p => path.resolve(p)) : [];
+  if (!common) return { inside: [own], root: own };
+  return { inside: [own, top, gitDir], root: path.basename(common).toLowerCase() === '.git' ? path.dirname(common) : top };
 }
 
-function repoHint(folders, env, logDir) {
-  if (!folders.length) return `see the newest sandbox*.log in ${logDir} for "ACE failed on" lines`;
+// R1: a round running beside the probe writes its own "ACE failed on" lines to the same log, and the lines carry no process
+// id: only folders of this repository are its failure. R2: the user lacks only WRITE_DAC ("Authenticated Users" give M),
+// so the grant is (M,WDAC) on the repository root — never on a drive root or on a folder the log could not settle.
+function repoHint(folders, env, logDir, repo) {
+  const { inside, root } = repoFolders(repo);
+  const ours = folders.filter(f => inside.some(d => within(f, d)));
+  if (!ours.length) return `see the newest sandbox*.log in ${logDir} for "ACE failed on" lines of ${repo}`;
+  const target = ours.every(f => within(f, root)) && path.parse(root).root !== root ? root : '<root of the repository>';
   const user = `${envValue(env, 'USERDOMAIN') ?? '%USERDOMAIN%'}\\${envValue(env, 'USERNAME') ?? '%USERNAME%'}`;
-  return `the sandbox could not set permissions on: ${folders.join('; ')} (log: ${logDir}). Live run 2026-12-04: on drive M: `
+  return `the sandbox could not set permissions on: ${ours.join('; ')} (log: ${logDir}). Live run 2026-12-04: on drive M: `
     + 'the user, though the owner, was refused WRITE_DAC; from an elevated prompt grant it explicitly: '
-    + `icacls "${commonFolder(folders)}" /grant "${user}:(OI)(CI)F", then run doctor --repo again; if it still fails, keep the `
+    + `icacls "${target}" /grant "${user}:(OI)(CI)(M,WDAC)", then run doctor --repo again; if it still fails, keep the `
     + 'repository and its work trees on a drive where this check passes';
 }
 
@@ -204,7 +218,7 @@ function sandboxRepo(script, env, repo) {
   const mark = newestLog(logDir);
   const r = probeCli(script, repoProbe(repo), env, { timeoutVar: 'CODEX_PROBE_TIMEOUT_MS', defaultMs: PROBE_TIMEOUT_MS, cwd: repo });
   if (r.ok) return { name, ok: true, detail: `a command writes in the sandbox of ${repo}` };
-  return { name, ok: false, detail: `${repo}: ${r.text}; ${repoHint(failedFolders(logDir, mark), env, logDir)}` };
+  return { name, ok: false, detail: `${repo}: ${r.text}; ${repoHint(failedFolders(logDir, mark), env, logDir, repo)}` };
 }
 
 /** @param {import('./interface.mjs').AdapterConfig & {repo?: string}} cfg @returns {import('./interface.mjs').Check[]} */
@@ -212,7 +226,7 @@ export function doctor({ settings = {}, env = {}, repo }) {
   let sandbox;
   try { sandbox = { name: 'sandbox', ok: true, detail: sandboxOf(settings) }; } catch (e) { sandbox = { name: 'sandbox', ok: false, detail: e.message }; }
   const { script, checks } = cliChecks(env);
-  return [...checks, sandbox, sandboxRun(script, env), ...(repo === undefined ? [] : [sandboxRepo(script, env, repo)]),
+  return [...checks, sandbox, sandboxRun(script, env, repo), ...(repo === undefined ? [] : [sandboxRepo(script, env, repo)]),
     { name: 'report_schema', ok: isFile(SCHEMA), detail: SCHEMA }];
 }
 
