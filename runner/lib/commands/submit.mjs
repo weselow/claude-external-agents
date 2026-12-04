@@ -127,7 +127,7 @@ function prepare(ctx, task, opts, statement) {
     store.updateTask(task.task_id, { base_sha, branch: prep.branch, worktree: prep.worktree,
       options: { ...task.options, worktree_owner: prep.worktree_owner } }, { owner });
     store.openRound(task.task_id, { request_id: opts.request_id, kind: 'first', after_round: 0, owner });
-    const worker_pid = spawnWorker(ctx, task.task_id, 1);
+    const worker_pid = spawnWorker(ctx, task.task_id, 1, log);
     log({ event: 'submitted', worker_pid, branch: prep.branch, worktree: prep.worktree, worktree_owner: prep.worktree_owner, duration_ms: Date.now() - t0 });
     return store.getTask(task.task_id);
   } catch (e) {
