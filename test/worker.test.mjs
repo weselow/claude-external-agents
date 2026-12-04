@@ -570,3 +570,29 @@ test('abort of a running round: worker, CLI and its child are stopped; the round
 test('the tests leave the repository they run from alone: no refs/agent-task/undefined there', () => {
   assert.equal(git(repoRoot, 'for-each-ref', 'refs/agent-task/undefined'), '');
 });
+
+test('CEA-23: each round is a commit on the task branch — message from the report summary, author the executor', t => {
+  const s = setup(t);
+  const base = git(s.repo, 'rev-parse', 'HEAD');
+  s.scenario([session('s'), model(MODEL), { write: { path: 'one.txt', content: '1' } }, result(reportText({ ...REPORT, summary: 'Первый раунд' }))]);
+  s.worker(s.open());
+  const first = s.result(1);
+  assert.equal(git(s.repo, 'rev-parse', 'refs/heads/master'), first.snapshot_sha, 'the branch is on the round 1 commit');
+  assert.equal(git(s.repo, 'show', '--no-patch', '--format=%P|%an|%ae|%s', first.snapshot_sha), `${base}|fake/${MODEL}|fake@agent-task|Первый раунд`);
+  assert.match(git(s.repo, 'show', '--no-patch', '--format=%b', first.snapshot_sha), new RegExp(`agent-task: ${ID} r1, completed`));
+  assert.equal(git(s.repo, 'status', '--porcelain'), '', 'the worktree is clean after the round commit');
+  assert.ok(!first.warnings.some(w => w.code === 'head_moved'), JSON.stringify(first.warnings));
+
+  s.scenario([session('s'), { write: { path: 'two.txt', content: '2' } }, result('no json here')]);
+  s.worker(s.open('revise', { remarks: 'r' }));
+  const second = s.result(2);
+  assert.equal(git(s.repo, 'rev-parse', 'refs/heads/master'), second.snapshot_sha);
+  assert.equal(git(s.repo, 'show', '--no-patch', '--format=%P|%s', second.snapshot_sha), `${first.snapshot_sha}|agent-task: ${ID} r2, completed`, 'no report: the trailer is the message');
+  assert.ok(!second.warnings.some(w => w.code === 'head_moved'), 'the round 1 commit is a known HEAD: ' + JSON.stringify(second.warnings));
+
+  s.scenario([session('s'), result(reportText({ ...REPORT, remarks_addressed: [{ item: 'a', resolution: 'b' }] }))]);
+  s.worker(s.open('revise', { remarks: 'r' }));
+  assert.equal(s.result(3).snapshot_sha, second.snapshot_sha, 'a round without changes adds no empty commit');
+  assert.equal(git(s.repo, 'rev-parse', 'refs/heads/master'), second.snapshot_sha);
+  assert.ok(s.result(3).warnings.some(w => w.code === 'no_changes'));
+});

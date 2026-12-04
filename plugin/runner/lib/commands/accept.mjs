@@ -1,11 +1,15 @@
-// agent-task accept — move the task branch to the round snapshot, remove the worktree (section 4.6).
-// Order matters: every check (state, round, snapshot ref, processes in the worktree) runs before the branch
-// moves, so a refused accept changes nothing; the task becomes accepted last.
+// agent-task accept — move the task branch to the round snapshot, push it and open a PR on request, remove the
+// worktree (section 4.6, decision 19). Order matters: every check (state, round, snapshot ref, processes in the
+// worktree, remote, gh) runs before the branch moves, so a refused accept changes nothing; push and PR come
+// before the worktree goes, so a failed push leaves the task open for a repeated accept; the task becomes
+// accepted last. The runner never merges.
 import fs from 'node:fs';
 import path from 'node:path';
 import { RunnerError } from '../errors.mjs';
-import { assertWorktreeFree, messageCommit, moveBranch, refSha, removeWorktree, repoLock, restoreBusyCheck, snapshotRef } from '../git.mjs';
-import { journal, taskDir } from '../journal.mjs';
+import { assertRemote, assertWorktreeFree, baseBranch, messageCommit, moveBranch, pushBranch, refSha, removeWorktree, repoLock,
+  restoreBusyCheck, snapshotRef } from '../git.mjs';
+import { assertGh, openPr } from '../github.mjs';
+import { journal, roundDir, taskDir } from '../journal.mjs';
 import { TERMINAL_STATUSES } from '../store.mjs';
 import { assertOpen, openTask } from './status.mjs';
 
@@ -38,6 +42,35 @@ function checkedSnapshot(task, round, log) {
   return { ref, sha: at };
 }
 
+const REMOTE = 'origin';
+
+// --pr includes --push: a PR needs the branch on the remote. Both are checked before anything moves.
+function checkPublish(ctx, task, opts, log) {
+  const push = Boolean(opts.push || opts.pr);
+  if (push) assertRemote({ repo: task.repo, remote: REMOTE, log });
+  if (opts.pr) assertGh({ command: ctx.config().gh_command, cwd: task.repo, log });
+  return push;
+}
+
+// PR body: the summary of the accepted round's report, then where it came from.
+function prBody(ctx, task, round) {
+  let summary = '';
+  try { summary = JSON.parse(fs.readFileSync(path.join(roundDir(ctx.stateRoot(), task.task_id, round.round), 'report.json'), 'utf8')).summary ?? ''; }
+  catch { /* no report.json (a failed round): the trailer alone */ }
+  const trailer = `agent-task ${task.task_id}, раунд ${round.round}, исполнитель ${task.agent}/${task.model}. Слияние — за человеком.`;
+  return summary ? `${summary}\n\n---\n${trailer}\n` : `${trailer}\n`;
+}
+
+function publish(ctx, { task, round, opts, log }) {
+  pushBranch({ repo: task.repo, remote: REMOTE, branch: task.branch, log });
+  if (!opts.pr) return { pushed: true, pr_url: null };
+  const title = (opts.message ?? task.title ?? `agent-task ${task.task_id}`).split('\n')[0];
+  const pr = openPr({ command: ctx.config().gh_command, cwd: task.repo, branch: task.branch,
+    base: baseBranch({ repo: task.repo, remote: REMOTE, ref: task.base_ref, log }), title, body: prBody(ctx, task, round), log });
+  log({ event: 'pr', url: pr.url, created: pr.created });
+  return { pushed: true, pr_url: pr.url };
+}
+
 /** @param {Record<string, any>} opts  parsed keys (runner/lib/cli.mjs) @param {object} ctx  createContext() */
 export async function run(opts, ctx) {
   const { store, task } = openTask(ctx, opts.task_id); // no database yet: not_found, nothing created
@@ -50,16 +83,18 @@ export async function run(opts, ctx) {
   if (!exists) warnings.push({ code: 'worktree_missing', message: `${task.worktree} is gone: the branch moved by update-ref, nothing removed` });
   const remove = exists && task.options.worktree_owner !== 'caller' && !opts.keep_worktree;
   if (remove) assertWorktreeFree(task.worktree);
+  const push = checkPublish(ctx, task, opts, log);
   const commit = opts.message === undefined ? snap.sha
-    : messageCommit({ cwd: task.repo, snapshot_sha: snap.sha, message: opts.message, identity: ctx.config().git_identity, log });
+    : messageCommit({ cwd: task.repo, snapshot_sha: snap.sha, parent: task.base_sha, message: opts.message, identity: ctx.config().git_identity, log });
   const lock = repoLock(store, task.repo);
   const moved = moveBranch({ repo: task.repo, worktree: task.worktree, branch: task.branch, commit, lock, log });
+  const published = push ? publish(ctx, { task, round, opts, log }) : { pushed: false, pr_url: null };
   if (remove) removeWorktree({ repo: task.repo, worktree: task.worktree, ref: snap.ref, snapshot_sha: snap.sha, lock, log });
   store.closeTask(task.task_id, 'accepted');
-  log({ event: 'accepted', commit, method: moved.method, worktree_removed: remove });
+  log({ event: 'accepted', commit, method: moved.method, worktree_removed: remove, ...published });
   if (exists && moved.method === 'update-ref') {
     warnings.push({ code: 'head_moved', message: `${task.worktree} is not on ${task.branch}: the branch moved by update-ref, the worktree index did not` });
   }
   return { task_id: task.task_id, state: 'accepted', round: round.round, branch: task.branch, commit,
-    snapshot_sha: snap.sha, worktree: task.worktree, worktree_removed: remove, warnings };
+    snapshot_sha: snap.sha, worktree: task.worktree, worktree_removed: remove, ...published, warnings };
 }

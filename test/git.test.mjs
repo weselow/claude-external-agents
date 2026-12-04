@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   assertWorktreeFree, deleteBranch, leftoverPrepare, messageCommit, moveBranch, prepareWorktree, removeWorktree, repoLock, repoRoot, resolveBase,
-  rollbackPrepare, snapshot, snapshotRef, worktreeBusy, writeDiffs,
+  rollbackPrepare, snapshot, snapshotRef, worktreeBusy, writeDiffs, assertRemote, baseBranch, pushBranch,
 } from '../plugin/runner/lib/git.mjs';
 import { openStore } from '../plugin/runner/lib/store.mjs';
 import { git, tmpDir } from './helpers.mjs';
@@ -282,12 +282,15 @@ test('check 19: a failed worktree add leaves no branch behind', t => {
   assert.equal(worktreePaths(repo).length, 1);
 });
 
-test('accept helpers: message commit keeps tree and parent of the snapshot', t => {
+test('accept helpers: message commit squashes the round commits onto the given parent, keeping the tree and author', t => {
   const { repo, base } = repoIn(t);
   write(repo, 'a.txt', 'changed\n');
-  const snap = snapshot({ worktree: repo, task_id: 'T1', name: 'r1', base_sha: base });
-  const sha = messageCommit({ cwd: repo, snapshot_sha: snap.sha, message: 'CEA-1: готово' });
-  assert.deepEqual(show(repo, sha), [base, 'test', 'CEA-1: готово']);
+  const round = { message: 'r', author: { name: 'glm/glm-5', email: 'glm@agent-task' } };
+  const s1 = snapshot({ worktree: repo, task_id: 'T1', name: 'r0', base_sha: base, branch: 'master', commit: round });
+  write(repo, 'b.txt', 'changed too\n');
+  const snap = snapshot({ worktree: repo, task_id: 'T1', name: 'r1', base_sha: base, branch: 'master', heads: [s1.sha], commit: round });
+  const sha = messageCommit({ cwd: repo, snapshot_sha: snap.sha, parent: base, message: 'CEA-1: готово' });
+  assert.deepEqual(show(repo, sha), [base, 'glm/glm-5', 'CEA-1: готово']);
   assert.equal(git(repo, 'rev-parse', sha + '^{tree}'), git(repo, 'rev-parse', snap.sha + '^{tree}'));
   assert.equal(git(repo, 'rev-parse', snapshotRef('T1', 'r1')), snap.sha, 'snapshot ref unchanged');
 });
@@ -383,4 +386,67 @@ test('assertWorktreeFree: EBUSY and EPERM are worktree_busy with the OS code; EA
   }
   assert.throws(() => assertWorktreeFree(dir, { platform: 'win32', rename: refuse('EACCES') }),
     e => e.code === 'internal' && e.message.includes('EACCES') && !/processes hold/.test(e.message));
+});
+
+// CEA-23: a round snapshot is an ordinary commit on the task branch, written by the executor.
+const ROUND = { message: 'Сделал файл\n\nagent-task: T1 r1, completed', author: { name: 'codex/gpt-x', email: 'codex@agent-task' } };
+
+test('round commit: on the task branch the snapshot becomes a commit of the executor with the report message', t => {
+  const { repo, base } = repoIn(t);
+  write(repo, 'new.txt', 'untracked\n');
+  write(repo, 'a.txt', 'changed\n');
+  const snap = snapshot({ worktree: repo, task_id: 'T1', name: 'r1', base_sha: base, branch: 'master', commit: ROUND });
+  assert.equal(git(repo, 'rev-parse', 'refs/heads/master'), snap.sha, 'the branch is on the round commit');
+  assert.equal(git(repo, 'rev-parse', snap.ref), snap.sha, 'the hidden ref stays');
+  assert.equal(snap.on_branch, true);
+  assert.deepEqual(show(repo, snap.sha), [base, 'codex/gpt-x', 'Сделал файл']);
+  assert.equal(git(repo, 'show', '--no-patch', '--format=%ae|%cn', snap.sha), 'codex@agent-task|test', 'committer stays the repository identity');
+  assert.match(git(repo, 'show', '--no-patch', '--format=%B', snap.sha), /agent-task: T1 r1, completed/);
+  assert.equal(git(repo, 'status', '--porcelain'), '', 'the worktree index follows the branch, files stay');
+  assert.equal(read(repo, 'new.txt').toString(), 'untracked\n');
+  assert.deepEqual(snap.warnings, []);
+});
+
+test('round commit: round 2 goes on top of round 1 without head_moved; a round without changes adds no commit', t => {
+  const { repo, base } = repoIn(t);
+  write(repo, 'one.txt', '1\n');
+  const s1 = snapshot({ worktree: repo, task_id: 'T1', name: 'r1', base_sha: base, branch: 'master', commit: ROUND });
+  write(repo, 'two.txt', '2\n');
+  const s2 = snapshot({ worktree: repo, task_id: 'T1', name: 'r2', base_sha: base, branch: 'master', heads: [s1.sha], commit: ROUND });
+  assert.equal(show(repo, s2.sha)[0], s1.sha);
+  assert.deepEqual(s2.warnings, [], 'the previous round commit is a known HEAD');
+  const s3 = snapshot({ worktree: repo, task_id: 'T1', name: 'r3', base_sha: base, branch: 'master', heads: [s1.sha, s2.sha], commit: ROUND });
+  assert.equal(s3.sha, s2.sha, 'nothing changed: no empty commit');
+  assert.equal(git(repo, 'rev-parse', s3.ref), s2.sha);
+  assert.equal(git(repo, 'rev-parse', 'refs/heads/master'), s2.sha);
+});
+
+test('round commit: a worktree off the task branch keeps the snapshot in its ref only and warns head_moved', t => {
+  const { repo, base } = repoIn(t);
+  git(repo, 'checkout', '-q', '-b', 'side');
+  write(repo, 'one.txt', '1\n');
+  const snap = snapshot({ worktree: repo, task_id: 'T1', name: 'r1', base_sha: base, branch: 'master', commit: ROUND });
+  assert.equal(snap.on_branch, false);
+  assert.equal(git(repo, 'rev-parse', 'refs/heads/master'), base, 'the task branch is not touched');
+  assert.equal(git(repo, 'rev-parse', 'refs/heads/side'), base, 'nor the branch the worktree is on');
+  assert.equal(git(repo, 'rev-parse', snap.ref), snap.sha);
+  assert.equal(show(repo, snap.sha)[1], 'codex/gpt-x');
+  assert.deepEqual(snap.warnings.map(w => w.code), ['head_moved']);
+});
+
+test('push helpers: pushBranch sends the branch to a bare origin; baseBranch names the PR base; assertRemote refuses a missing remote', t => {
+  const { repo, dir, base } = repoIn(t);
+  assert.throws(() => assertRemote({ repo, remote: 'origin' }), { code: 'bad_args' });
+  const bare = path.join(dir, 'origin.git');
+  git(dir, 'init', '-q', '--bare', bare);
+  git(repo, 'remote', 'add', 'origin', bare);
+  git(repo, 'branch', 'CEA-1');
+  assertRemote({ repo, remote: 'origin' });
+  pushBranch({ repo, remote: 'origin', branch: 'CEA-1' });
+  assert.equal(git(bare, 'rev-parse', 'refs/heads/CEA-1'), base);
+  pushBranch({ repo, remote: 'origin', branch: 'master' });
+  git(repo, 'fetch', '-q', 'origin');
+  assert.equal(baseBranch({ repo, remote: 'origin', ref: 'origin/master' }), 'master');
+  assert.equal(baseBranch({ repo, remote: 'origin', ref: 'master' }), 'master');
+  assert.equal(baseBranch({ repo, remote: 'origin', ref: base }), null);
 });

@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { prepareWorktree, snapshot, snapshotRef } from '../plugin/runner/lib/git.mjs';
 import { openStore } from '../plugin/runner/lib/store.mjs';
-import { git, pluginCopy, runCli, tmpDir } from './helpers.mjs';
+import { git, pluginCopy, repoRoot, runCli, tmpDir } from './helpers.mjs';
 
 const ID = 'CEA-99';
 
@@ -24,7 +24,8 @@ function makeRepo(repo) {
 
 // owner: 'runner' (own branch and worktree) or 'caller' (a ready .worktrees/<ID> on branch <ID>).
 // round: 'completed' (snapshot in refs/agent-task/<ID>/r1), 'running' or 'queued'.
-function setupTask(t, { owner = 'runner', round = 'completed' } = {}) {
+// commit: the round snapshot is a commit on the task branch, as the worker makes it (CEA-23).
+function setupTask(t, { owner = 'runner', round = 'completed', commit = false } = {}) {
   const dir = tmpDir(t, 'agent-task-cmd-');
   const repo = path.join(dir, 'repo');
   const base_sha = makeRepo(repo);
@@ -45,7 +46,8 @@ function setupTask(t, { owner = 'runner', round = 'completed' } = {}) {
     let snap = null;
     if (round !== 'queued') store.startRound(ID, 1, { worker_pid: null });
     if (round === 'completed') {
-      snap = snapshot({ worktree: prep.worktree, task_id: ID, name: 'r1', base_sha, branch: prep.branch });
+      const round1 = commit ? { message: 'Сделал work.txt\n\nagent-task: CEA-99 r1, completed', author: { name: 'glm/m', email: 'glm@agent-task' } } : undefined;
+      snap = snapshot({ worktree: prep.worktree, task_id: ID, name: 'r1', base_sha, branch: prep.branch, commit: round1 });
       store.finishRound(ID, 1, { status: 'completed', snapshot_sha: snap.sha });
     }
     return { dir, repo, state, base_sha, ...prep, snap };
@@ -342,4 +344,104 @@ test('accept and abort on an empty state directory are not_found and do not crea
     assert.equal(r.json.error.code, 'not_found', args.join(' '));
     assert.equal(fs.existsSync(state), false, args.join(' ') + ': state root must not be created');
   }
+});
+
+// ---- CEA-23: round commits on the branch, accept --push --pr ----
+
+const FAKE_GH = path.join(repoRoot, 'test', 'fake-gh.mjs');
+
+function addOrigin(s) {
+  const bare = path.join(s.dir, 'origin.git');
+  git(s.dir, 'init', '-q', '--bare', bare);
+  git(s.repo, 'remote', 'add', 'origin', bare);
+  git(s.repo, 'push', '-q', 'origin', 'master');
+  return bare;
+}
+
+// The user config layer points gh_command at the fake gh (or at a missing program).
+function useGh(s, command = [process.execPath, FAKE_GH]) {
+  fs.writeFileSync(path.join(s.state, 'config.json'), JSON.stringify({ gh_command: command }));
+  return path.join(s.dir, 'gh-record.jsonl');
+}
+const ghCalls = file => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').map(l => JSON.parse(l)) : []);
+const cliEnv = (s, env, ...args) => runCli(args, { env: { AGENT_TASK_STATE_DIR: s.state, ...env } });
+
+test('CEA-23: abort after a round commit keeps it on the branch and does not warn head_moved', t => {
+  const s = setupTask(t, { commit: true });
+  assert.equal(branchSha(s), s.snap.sha, 'the round commit is on the branch');
+  const r = cli(s, 'abort', ID);
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(r.json.warnings, []);
+  assert.equal(branchSha(s), s.snap.sha);
+});
+
+test('CEA-23: accept --push sends the branch to origin; no PR', t => {
+  const s = setupTask(t, { commit: true });
+  const bare = addOrigin(s);
+  const r = cli(s, 'accept', ID, '--push');
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.json.pushed, true);
+  assert.equal(r.json.pr_url, null);
+  assert.equal(git(bare, 'rev-parse', 'refs/heads/' + s.branch), s.snap.sha);
+  assert.equal(git(bare, 'log', '-1', '--format=%an|%s', s.snap.sha), 'glm/m|Сделал work.txt');
+});
+
+test('CEA-23: accept --pr pushes and opens a PR through gh, never merges; an open PR is reused', t => {
+  const s = setupTask(t, { commit: true });
+  const bare = addOrigin(s);
+  const record = useGh(s);
+  fs.mkdirSync(path.join(s.state, 'tasks', ID, 'r1'), { recursive: true });
+  fs.writeFileSync(path.join(s.state, 'tasks', ID, 'r1', 'report.json'), JSON.stringify({ summary: 'Сделал work.txt' }));
+  const r = cliEnv(s, { FAKE_GH_RECORD: record }, 'accept', ID, '--pr');
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.json.pushed, true, '--pr includes --push');
+  assert.equal(r.json.pr_url, 'https://github.example/o/r/pull/7');
+  assert.equal(git(bare, 'rev-parse', 'refs/heads/' + s.branch), s.snap.sha);
+  const calls = ghCalls(record);
+  const create = calls.find(c => c.argv[0] === 'pr' && c.argv[1] === 'create');
+  assert.ok(create, JSON.stringify(calls));
+  const arg = k => create.argv[create.argv.indexOf(k) + 1];
+  assert.equal(arg('--head'), s.branch);
+  assert.equal(arg('--base'), 'master');
+  assert.equal(arg('--title'), 'T');
+  assert.match(create.stdin, /Сделал work\.txt/);
+  assert.ok(calls.every(c => !c.argv.includes('merge')), 'the runner never merges');
+
+  const again = setupTask(t, { commit: true });
+  addOrigin(again);
+  const rec2 = useGh(again);
+  const r2 = cliEnv(again, { FAKE_GH_RECORD: rec2, FAKE_GH_EXISTING: 'https://github.example/o/r/pull/3' }, 'accept', ID, '--pr', '--message', 'CEA-99: итог');
+  assert.equal(r2.code, 0, r2.stderr);
+  assert.equal(r2.json.pr_url, 'https://github.example/o/r/pull/3');
+  assert.ok(!ghCalls(rec2).some(c => c.argv[1] === 'create'), 'an open PR of the branch is not created again');
+});
+
+test('CEA-23: accept --pr without gh is gh_missing and changes nothing', t => {
+  const s = setupTask(t);
+  const bare = addOrigin(s);
+  useGh(s, [path.join(s.dir, 'no-such-gh.exe')]);
+  const r = cli(s, 'accept', ID, '--pr');
+  assert.equal(r.code, 3, r.stderr);
+  assert.equal(r.json.error.code, 'gh_missing');
+  assert.match(r.json.error.message, /gh/);
+  assert.equal(branchSha(s), s.base_sha, 'branch not moved');
+  assert.ok(fs.existsSync(s.worktree));
+  assert.equal(readStore(s, st => st.getTask(ID).state), 'open');
+  assert.equal(git(bare, 'branch', '--list', s.branch), '', 'nothing pushed');
+});
+
+test('CEA-23: accept --push without a remote origin is bad_args and changes nothing', t => {
+  const s = setupTask(t);
+  const r = cli(s, 'accept', ID, '--push');
+  assert.equal(r.code, 2, r.stderr);
+  assert.equal(r.json.error.code, 'bad_args');
+  assert.equal(branchSha(s), s.base_sha);
+  assert.equal(readStore(s, st => st.getTask(ID).state), 'open');
+});
+
+test('CEA-23: accept --message squashes the round commits into one commit on the base', t => {
+  const s = setupTask(t, { commit: true });
+  const r = cli(s, 'accept', ID, '--message', 'CEA-99: итог');
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(git(s.repo, 'log', '-1', '--format=%P|%an|%s', branchSha(s)), s.base_sha + '|glm/m|CEA-99: итог');
 });

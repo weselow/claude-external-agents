@@ -11,5 +11,6 @@
     "glm": { "max_inline_prompt_chars": 30000 }
   },
   "notify": null,
-  "worker_launch": "auto"
+  "worker_launch": "auto",
+  "gh_command": ["gh"]
 }
