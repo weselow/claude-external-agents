@@ -318,8 +318,9 @@ const lockFailed = (item = {}) => ({ print: { type: 'item.completed', item: { id
   aggregated_output: 'helper_sandbox_lock_failed: SetNamedSecurityInfoW failed: 5', status: 'failed', ...item } } });
 
 // CEA-19: the lines by which the sandbox of the CLI says it cannot start or write (live run of docs-rentgen 2026-12-04).
-const SANDBOX_LINES = ['helper_sandbox_lock_failed: SetNamedSecurityInfoW failed: 5', 'setup refresh had errors',
-  'helper_unknown_error', 'Failed to write file C:\\w\\a.txt'];
+// CEA-19 R1: only the form the CLI writes them in, at the start of a line of a command the sandbox did not run.
+const SANDBOX_LINES = ['helper_sandbox_lock_failed: SetNamedSecurityInfoW failed: 5', 'helper_unknown_error: setup refresh had errors',
+  'setup refresh had errors', 'Failed to write file M:\\repos\\x\\.worktrees\\bd-1\\.codex-tool-probe'];
 
 test('check 28, codex parseLine: each sandbox failure line in the output of a command fails the round as sandbox_setup, with the doctor hint', () => {
   for (const text of SANDBOX_LINES) {
@@ -336,12 +337,40 @@ test('check 28, codex parseLine: each sandbox failure line in the output of a co
   assert.match(codex.parseLine(line(lockFailed()), state)?.outcome?.message ?? '', /\.sandbox-bin/, 'the lock failure keeps the hint about the directory');
 });
 
+test('CEA-19 R3, codex parseLine: a sandbox failure asks the worker to stop the CLI; other failures do not', () => {
+  assert.equal(codex.parseLine(line(lockFailed()), {}).stop, true);
+  assert.equal(codex.parseLine(line(ev.failed('model overloaded')), {}).stop, undefined);
+});
+
+// CEA-19 R1: real output that holds the same words — reading the module or its tests, a test log — is no sandbox failure.
+const OWN_SOURCES = [fs.readFileSync(path.join(pluginRoot, 'runner', 'adapters', 'codex.mjs'), 'utf8'),
+  fs.readFileSync(path.join(repoRoot, 'test', 'codex.test.mjs'), 'utf8')];
+const LOOKALIKES = [...OWN_SOURCES,
+  'plugin/runner/adapters/codex.mjs:34:const SANDBOX_FAILURES = [\'helper_sandbox_lock_failed\', \'setup refresh had errors\']',
+  '# logger: Failed to write file cache.json (EACCES), retrying\nok 12 - cache',
+  'Failed to write file cache.json (EACCES)'];
+
+test('CEA-19 R1, codex parseLine: the words of a sandbox failure in real output of a command are no failure', () => {
+  for (const aggregated_output of LOOKALIKES) {
+    for (const item of [{ exit_code: 0, status: 'completed' }, { exit_code: 1, status: 'failed' }]) {
+      const state = {};
+      assert.equal(codex.parseLine(line(lockFailed({ command: 'cat plugin/runner/adapters/codex.mjs', aggregated_output, ...item })), state), null,
+        `${item.status}: ${aggregated_output.slice(0, 80)}`);
+      assert.equal(state.failure, undefined);
+    }
+  }
+  const ran = lockFailed({ exit_code: 0, status: 'completed' });
+  assert.equal(codex.parseLine(line(ran), {}), null, 'a command that ran is not refused by the sandbox, whatever it printed');
+});
+
 test('check 28, codex finish: a sandbox failure line in stderr is failed/sandbox_setup even at exit 0', t => {
   for (const text of SANDBOX_LINES) {
-    const o = finishWith(t, { lines: [ev.thread(), ev.message(reportJson()), ev.completed()], stderr: `codex: ${text}\n` });
+    const o = finishWith(t, { lines: [ev.thread(), ev.message(reportJson()), ev.completed()], stderr: `2026-12-04T10:00:00Z ERROR codex_core: ${text}\n` });
     assert.deepEqual([o.status, o.reason], ['failed', 'sandbox_setup'], text);
     assert.match(o.message, /doctor --agent codex/);
   }
+  const plain = finishWith(t, { lines: [ev.thread(), ev.message(reportJson()), ev.completed()], stderr: 'warn: Failed to write file cache.json\n' });
+  assert.equal(plain.status, 'completed', 'a write failure of another file is no sandbox failure');
 });
 
 test('check 28, codex parseLine: the same words in a command line or in the model\'s own text are no warning', () => {
@@ -402,10 +431,10 @@ test('codex finish: exit 0 without turn.completed is failed/no_result', t => {
 // ---- through the worker: checks 1 and 9 ----
 
 /** A task of agent codex in the store; its worktree is a temp repository; the CLI is fake-codex.mjs. */
-function setup(t, { statement = NASTY } = {}) {
+function setup(t, { statement = NASTY, config = DEFAULTS } = {}) {
   const handles = [];
   t.after(() => handles.forEach(h => h.close()));
-  const plugin = pluginCopy(t, { config: DEFAULTS });
+  const plugin = pluginCopy(t, { config });
   const repo = tmpRepo(t);
   const dir = tmpDir(t);
   const state = path.join(dir, 'state');
@@ -514,6 +543,36 @@ test('check 28 through the worker: a broken sandbox fails the round as sandbox_s
   assert.deepEqual([res.status, res.reason], ['failed', 'sandbox_setup']);
   assert.match(res.message, /doctor --agent codex/);
   assert.equal(s.store.getRound('CEA-C', 1).reason, 'sandbox_setup');
+});
+
+test('CEA-19 R3 through the worker: the CLI is stopped at the first sandbox failure, not at the end of the turn', t => {
+  const s = setup(t, { statement: 'x' });
+  // Not stopped, the CLI would sleep past the task limit (60 s): the round would be timeout, and late.txt would appear.
+  s.scenario([ev.thread(), lockFailed(), { sleep: 90000 }, { write: { path: 'late.txt', content: '1' } }, ev.message(reportJson(REPORT)), ev.completed()]);
+  s.worker(s.open());
+  const res = s.result(1);
+  assert.deepEqual([res.status, res.reason], ['failed', 'sandbox_setup']);
+  assert.match(res.message, /doctor --agent codex/);
+  assert.equal(fs.existsSync(path.join(s.repo, 'late.txt')), false, 'the rest of the turn never ran');
+  assert.match(fs.readFileSync(res.paths.runner_log, 'utf8'), /cli\.stop.*sandbox_setup/);
+});
+
+// CEA-19 R2: a read-only sandbox changes no file by design; an empty diff there is no warning.
+const withSandbox = sandbox => ({ ...DEFAULTS, agents: { ...DEFAULTS.agents, codex: { ...DEFAULTS.agents?.codex, sandbox } } });
+for (const [sandbox, expected] of [['read-only', 0], ['workspace-write', 1]]) {
+  test(`CEA-19 R2 through the worker: an empty diff in the ${sandbox} sandbox gives ${expected} no_changes`, t => {
+    const s = setup(t, { statement: 'x', config: withSandbox(sandbox) });
+    s.scenario([ev.thread(), ev.message(reportJson(REPORT)), { last_message: reportJson() }, ev.completed()]);
+    s.worker(s.open());
+    const res = s.result(1);
+    assert.equal(res.status, 'completed', res.message);
+    assert.equal(res.warnings.filter(w => w.code === 'no_changes').length, expected, JSON.stringify(res.warnings));
+  });
+}
+
+test('CEA-19 R2, codex prepareLaunch: read_only is true only in the read-only sandbox', t => {
+  assert.equal(codex.prepareLaunch(launchCtx(t, { settings: { sandbox: 'read-only' } })).read_only, true);
+  assert.equal(codex.prepareLaunch(launchCtx(t, {})).read_only, false);
 });
 
 // ---- check 20 with the shipped config/models.json ----

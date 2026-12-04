@@ -29,9 +29,13 @@ const SANDBOX_HINT = 'the directory ~/.codex/.sandbox-bin belongs to Administrat
   + 'rename it (say to .sandbox-bin.admin-owned-backup) and let the CLI create its own';
 // The model of the config is not in the catalog of the account (model_not_found, model_not_in_accessible_catalog).
 const MODEL_UNAVAILABLE = /model_not_found|model_not_in_accessible_catalog/;
-// CEA-19: lines by which the sandbox of the CLI says commands of the model cannot start or write (live runs 2026-12-04);
-// in the output of a command or in stderr they fail the round: its work could not happen.
-const SANDBOX_FAILURES = Object.freeze(['helper_sandbox_lock_failed', 'setup refresh had errors', 'helper_unknown_error', 'Failed to write file']);
+// CEA-19: how the sandbox of the CLI says commands of the model cannot start or write (live runs 2026-12-04): a helper_*
+// error code, "setup refresh had errors", or the failed write of its probe file .codex-tool-probe. Other output that only
+// mentions these words (a model reading this module, a test log) must not fail the round, so the output of a command
+// counts only when the command did not run and the line starts with the marker; the CLI's own stderr may prefix its lines.
+const SANDBOX_MARKER = String.raw`(?:helper_[a-z_]*(?:error|failed)\b|setup refresh had errors|Failed to write file .*\.codex-tool-probe)`;
+const SANDBOX_COMMAND_LINE = new RegExp(`^(?:[\\w -]*sandbox[\\w -]*:\\s*)?${SANDBOX_MARKER}`, 'i');
+const SANDBOX_STDERR_LINE = new RegExp(SANDBOX_MARKER);
 const SANDBOX_LINE_MAX = 300;
 // A failure reason that names the cause is not overwritten by the plainer turn.failed that follows it.
 const STICKY = new Set(['model_unavailable', 'sandbox_setup']);
@@ -168,7 +172,7 @@ export function prepareLaunch(ctx) {
     ? ['exec', '--sandbox', sandbox, 'resume', '--json', ...model, '-c', `sandbox_mode="${sandbox}"`, ...output, sessionOf(ctx), '-']
     : ['exec', '--json', '--sandbox', sandbox, ...model, ...output, '-'];
   checkArgs(args);
-  return { args, env: {}, stdin: 'prompt', cleanup: [] };
+  return { args, env: {}, stdin: 'prompt', cleanup: [], read_only: sandbox === 'read-only' };
 }
 
 // ---- events and outcome (appendix А, "Номер сессии", "Исходы", "Расход") ----
@@ -196,10 +200,10 @@ function failure(state, message) {
   return setFailure(state, MODEL_UNAVAILABLE.test(text) ? 'model_unavailable' : 'turn_failed', text);
 }
 
-/** The first line of text that says the sandbox failed, cut to SANDBOX_LINE_MAX; null when none does. */
-function sandboxLine(text) {
-  const found = text.split(/\r?\n/).find(l => SANDBOX_FAILURES.some(s => l.includes(s)));
-  return found ? found.trim().slice(0, SANDBOX_LINE_MAX) : null;
+/** The first line of text that matches the pattern, trimmed and cut to SANDBOX_LINE_MAX; null when none does. */
+function sandboxLine(text, pattern) {
+  const found = text.split(/\r?\n/).map(l => l.trim()).find(l => pattern.test(l));
+  return found ? found.slice(0, SANDBOX_LINE_MAX) : null;
 }
 
 function sandboxMessage(found) {
@@ -207,15 +211,16 @@ function sandboxMessage(found) {
   return `the sandbox of the CLI failed (${found}): ${hint}; check with: agent-task doctor --agent codex`;
 }
 
-// Output of a command of the model (not its command line) that says the sandbox failed: the round is failed/sandbox_setup.
+// A command of the model the sandbox refused (live: status "failed", exit_code -1) whose output says why: the round is
+// failed/sandbox_setup, and stop asks the worker to end the CLI at once — no command of the round can run.
 function sandboxFailure(item, state) {
-  const output = Object.entries(item).filter(([key, value]) => key !== 'command' && typeof value === 'string').map(([, value]) => value).join('\n');
-  const found = sandboxLine(output);
-  return found ? setFailure(state, 'sandbox_setup', sandboxMessage(found)) : null;
+  if (item.status === 'completed' && item.exit_code === 0) return null;
+  const found = typeof item.aggregated_output === 'string' ? sandboxLine(item.aggregated_output, SANDBOX_COMMAND_LINE) : null;
+  return found ? { ...setFailure(state, 'sandbox_setup', sandboxMessage(found)), stop: true } : null;
 }
 
 function stderrSandbox(stderr_path) {
-  try { return sandboxLine(fs.readFileSync(stderr_path, 'utf8')); } catch { return null; /* no stderr.log: nothing to find */ }
+  try { return sandboxLine(fs.readFileSync(stderr_path, 'utf8'), SANDBOX_STDERR_LINE); } catch { return null; /* no stderr.log: nothing to find */ }
 }
 
 /** @returns {import('./interface.mjs').LineUpdate|null} */

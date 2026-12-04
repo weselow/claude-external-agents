@@ -185,7 +185,7 @@ pid worker и CLI, время старта и последнего событи�
 |---|---|
 | `wait` | раунд `queued` или `running` |
 | `review` | последний раунд `completed`, и в его `warnings` нет `executor_blocked` и `no_changes` |
-| `revise_or_abort` | последний раунд закончился иначе; или `completed`, но исполнитель сдался (`status: blocked` в отчёте — предупреждение раунда `executor_blocked`) или раунд не изменил ни одного файла (пустой `diff.round.patch` — `no_changes`); проверять нечего |
+| `revise_or_abort` | последний раунд закончился иначе; или `completed`, но исполнитель сдался (`status: blocked` в отчёте — предупреждение раунда `executor_blocked`) или раунд не изменил ни одного файла (пустой `diff.round.patch` — `no_changes`; при запуске только на чтение, например `agents.codex.sandbox: read-only`, не ставится); проверять нечего |
 | `abort` | задача `open`, раундов нет и с создания задачи прошло больше 120 с: `submit` прерван до раунда 1; `status` добавляет предупреждение `prepare_lost` |
 | `none` | задача `accepted`, `aborted` или `failed` |
 
@@ -851,18 +851,22 @@ worktree (блокировка отпущена), до записи их имё�
     с причиной `login_required` и подсказкой `"<плагин>\tools\zcli\zcli.cmd" login zai` (полный путь в кавычках); то
     же слово в выводе инструмента или в тексте модели вхождением не считается
     (CEA-13). Авто; найдена живым прогоном.
-28. `codex`: строка отказа песочницы — `helper_sandbox_lock_failed`, `setup refresh had errors`,
-    `helper_unknown_error`, `Failed to write file` — в выводе команды модели или в stderr: раунд
-    `failed` с причиной `sandbox_setup`, даже если CLI закончил ход штатно, с подсказкой
+28. `codex`: строка отказа песочницы — код `helper_…_error` / `helper_…_failed`
+    (`helper_sandbox_lock_failed`, `helper_unknown_error`), `setup refresh had errors`,
+    `Failed to write file … .codex-tool-probe` — в начале строки вывода команды, которую песочница
+    не запустила (не `status: completed` с `exit_code: 0`), или в stderr CLI: раунд `failed` с
+    причиной `sandbox_setup`, даже если CLI закончил ход штатно, с подсказкой
     `agent-task doctor --agent codex` (у `helper_sandbox_lock_failed` — ещё про каталог
-    `~/.codex/.sandbox-bin`); причину не затирает следующий `turn.failed`; в строке самой команды
-    и в тексте модели не считается (CEA-13, CEA-19). Авто; найдена живым прогоном.
+    `~/.codex/.sandbox-bin`); CLI останавливается на первом таком отказе; причину не затирает
+    следующий `turn.failed`. Не считается: строка самой команды, текст модели, вывод
+    успешной команды и строка, где эти слова не в начале (модель читает модуль, журнал тестов)
+    (CEA-13, CEA-19). Авто; найдена живым прогоном.
 29. `doctor --agent codex` на Windows запускает `codex sandbox -- cmd /c exit 0`
     без модели: сбой или зависание — проверка `sandbox_run` не пройдена, с той же
     подсказкой; вне Windows проба пропускается (CEA-13). Авто; живая — после
     починки каталога проба проходит.
 30. Раунд `completed`, но отчёт `status: blocked` — предупреждение раунда `executor_blocked`;
-    раунд не изменил ни одного файла — `no_changes`; с любым из них `next_action` у `status`,
+    раунд не изменил ни одного файла — `no_changes` (кроме запуска только на чтение); с любым из них `next_action` у `status`,
     `result` и `list` — `revise_or_abort`, а не `review` (CEA-19). Авто.
 
 ## 15. Открытые вопросы
@@ -945,10 +949,10 @@ worktree (блокировка отпущена), до записи их имё�
 | Модель и усилие | `-m` и `-c model_reasoning_effort=…` при каждом запуске, включая доработку: иначе действуют значения из `~/.codex/config.toml` (на этой машине `model_reasoning_effort = "low"`). У модели без уровней усилия (`reasoning_levels` пуст) `-c model_reasoning_effort` не передаётся. Уровни моделей в `config/models.json` — из `~/.codex/models_cache.json`: `low`, `medium`, `high`, `xhigh`, `max`, `ultra` (`minimal` нет) |
 | Фактическая модель | не известна (вопрос 3) |
 | Отчёт | `-o` пишет итоговое сообщение в файл; с `--output-schema` это JSON по схеме. `report.md` — текст файла, `report.json` — он же после проверки; файла нет — текст последнего события `item.completed` с `agent_message`. Файл остаётся в каталоге раунда. `reportInstructions`: «итоговое сообщение — один JSON-объект по схеме, без текста вокруг» |
-| Исходы (предварительно, вопрос 2) | код 0 и `turn.completed` — `completed`; `turn.failed` или событие ошибки — `failed`, `turn_failed` с текстом (если текст называет `model_not_found` или `model_not_in_accessible_catalog` — причина `model_unavailable` и подсказка, проверка 26; событие, назвавшее модель, не затирается следующим, более бедным); код не 0 — `failed`, `cli_error` с хвостом stderr; код 0 без `turn.completed` — `failed`, `no_result`. Строка отказа песочницы в выводе команды модели или в stderr — `failed`, `sandbox_setup` при любом коде (проверка 28). Коды остановки сигналом не известны: `terminated` модуль не выдаёт |
+| Исходы (предварительно, вопрос 2) | код 0 и `turn.completed` — `completed`; `turn.failed` или событие ошибки — `failed`, `turn_failed` с текстом (если текст называет `model_not_found` или `model_not_in_accessible_catalog` — причина `model_unavailable` и подсказка, проверка 26; событие, назвавшее модель, не затирается следующим, более бедным); код не 0 — `failed`, `cli_error` с хвостом stderr; код 0 без `turn.completed` — `failed`, `no_result`. Строка отказа песочницы в начале строки вывода незапущенной команды модели или в stderr — `failed`, `sandbox_setup` при любом коде, CLI останавливается сразу (проверка 28). Коды остановки сигналом не известны: `terminated` модуль не выдаёт |
 | Расход | поле `usage` события `turn.completed`; доли контекста нет |
 | Вход в аккаунт | `codex login` (браузер), `--device-auth`, `--with-api-key` (ключ из stdin); `codex login status` — в `doctor`. Учётные данные в `CODEX_HOME` (по умолчанию `~/.codex`), общие с обычным Codex пользователя; отдельное хранилище не нужно |
-| Песочница | `--sandbox workspace-write` по умолчанию (`agents.codex.sandbox`, допустим `read-only`). `danger-full-access` и `--dangerously-bypass-approvals-and-sandbox` запрещены. У `exec` нет ключа `-a`: вопросов на одобрение не бывает. Живой прогон 2026-12-04: каталог `~/.codex/.sandbox-bin`, созданный установкой с повышенными правами, принадлежал группе «Администраторы», CLI не мог сменить его права (`helper_sandbox_lock_failed`), и ни одна команда модели не запускалась. Лечится переименованием каталога (CLI создаст свой); раунд с такой строкой (и с `setup refresh had errors`, `helper_unknown_error`, `Failed to write file`) модуль завершает `failed` с причиной `sandbox_setup` и подсказкой `agent-task doctor --agent codex` (проверка 28) |
+| Песочница | `--sandbox workspace-write` по умолчанию (`agents.codex.sandbox`, допустим `read-only`). `danger-full-access` и `--dangerously-bypass-approvals-and-sandbox` запрещены. У `exec` нет ключа `-a`: вопросов на одобрение не бывает. Живой прогон 2026-12-04: каталог `~/.codex/.sandbox-bin`, созданный установкой с повышенными правами, принадлежал группе «Администраторы», CLI не мог сменить его права (`helper_sandbox_lock_failed`), и ни одна команда модели не запускалась. Лечится переименованием каталога (CLI создаст свой); раунд с такой строкой (и с `setup refresh had errors`, `helper_unknown_error`, `Failed to write file … .codex-tool-probe`) модуль завершает `failed` с причиной `sandbox_setup` и подсказкой `agent-task doctor --agent codex` (проверка 28) |
 | Конфиг пользователя | `~/.codex/config.toml` не отключается: MCP-серверы и вход — выбор пользователя. Модель, усилие и песочница передаются явно при каждом запуске, поэтому значения конфига на них не влияют. `agents.codex.ignore_user_config: true` (по умолчанию `false`) добавляет `--ignore-user-config` |
 | Запрещено | `--last` (чужая сессия при параллельных задачах), `--ephemeral` (нечего продолжать), `--worktree` (worktree ведёт runner), `--skip-git-repo-check` |
 | Окружение | общие правила; `CODEX_HOME` наследуется |

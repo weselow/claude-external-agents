@@ -18,3 +18,5 @@
 `plugin/runner/adapters/codex.mjs` (подстрока «Failed to write file» в выводе тестов проекта тоже сработает).
 
 Не тронуто: остановка CLI при первой строке отказа песочницы (раунд доходит до конца, исход ставит `finish`); GLM.
+
+**Правки по проверке (раунд 1).** Отказ песочницы Codex теперь ищется узко: в выводе команды — только если команда не запустилась (не `completed` с кодом 0) и строка начинается с признака (`helper_…_error`/`helper_…_failed`, `setup refresh had errors`, `Failed to write file … .codex-tool-probe`); в stderr CLI — те же признаки в любом месте строки (у CLI бывают префиксы журнала). Модель, читающая codex.mjs, и журнал тестов со словами «Failed to write file» больше не валят раунд. На первом отказе модуль возвращает `stop: true`, и worker останавливает CLI (причина остаётся от модуля, в FORCED её нет). При `agents.codex.sandbox: read-only` модуль отдаёт `read_only: true` в плане запуска, и `no_changes` не ставится. Сломается — сначала смотреть, в каком поле и виде живой Codex пишет отказ (сейчас ожидается `aggregated_output` со `status: failed`, `exit_code: -1`).
