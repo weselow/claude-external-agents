@@ -22,17 +22,28 @@ export async function until(cond, ms = 10_000, step = 100) {
   return Boolean(await cond());
 }
 
+// A round under load takes ~16 s and more (CEA-24 R8): the wait ends with the rounds, this is only a ceiling.
+const ROUNDS_CEILING_MS = 180_000;
+// A queued round is waited for this long: its worker may not have recorded its pid yet.
+const QUEUED_MS = 10_000;
+
+function roundsBusy(state, waitQueued) {
+  const store = openStore(state);
+  try {
+    return store.listTasks().flatMap(task => store.listRounds(task.task_id)).some(r => r.status === 'running'
+      || (waitQueued && r.status === 'queued') || [r.worker_pid, r.cli_pid].some(pid => pid && isAlive(pid)));
+  } finally { store.close(); }
+}
+
 /**
- * A worker may still be exiting after --wait returned; it holds the state root as its cwd, so the temp dirs wait
- * for it. Register it with t.after before tmpDir: hooks run in order.
+ * A worker may still be exiting after --wait returned, or still running its round after submit; it and its CLI hold
+ * the state root and the worktree, so the temp dirs wait until the rounds end and their processes are gone.
+ * Register it with t.after before tmpDir: hooks run in order.
  */
 export async function workersGone(state) {
   if (!fs.existsSync(path.join(state, 'agent-task.db'))) return;
-  const store = openStore(state);
-  let pids;
-  try { pids = store.listTasks().flatMap(task => store.listRounds(task.task_id)).map(r => r.worker_pid).filter(Boolean); }
-  finally { store.close(); }
-  await until(() => pids.every(pid => !isAlive(pid)), 10_000);
+  const start = Date.now();
+  await until(() => !roundsBusy(state, Date.now() - start < QUEUED_MS), ROUNDS_CEILING_MS, 200);
 }
 
 /** Creates a temp dir removed after the test. */
