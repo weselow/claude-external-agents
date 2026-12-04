@@ -116,5 +116,43 @@ test('zcli login zai (browser) does not touch the app config either', t => {
   const r = zcli(h, ['login', 'zai']);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(appConfig(h), APP_CONFIG);
-  assert.deepEqual(records(h.record)[0].argv, ['login', 'zai']);
+  assert.deepEqual(records(h.record)[0].argv.slice(0, 2), ['login', 'zai']);
+});
+
+// ZCode opens the browser with cmd /c start and an unquoted URL: cmd cuts it at the first "&" (CEA-22).
+// zcli asks ZCode not to open it, finds the URL in its output and opens the whole URL itself, without a shell.
+const LOGIN_URL = 'https://chat.z.ai/cli-auth?flow_id=f1&poll_token=abc&redirect_uri=http%3A%2F%2Flocalhost%3A1&state=s%26x';
+
+function withOpener(t, h, scenario = {}) {
+  const opened = path.join(h.dir, 'opened.jsonl');
+  const opener = path.join(h.dir, 'open.mjs');
+  fs.writeFileSync(opener, `import fs from 'node:fs';\nfs.appendFileSync(${JSON.stringify(opened)}, JSON.stringify(process.argv.slice(2)) + '\\n');\n`);
+  fs.writeFileSync(h.env.AGENT_FAKE_SCENARIO, JSON.stringify({ login_record: h.record, login_url: LOGIN_URL, ...scenario }));
+  return { ...h, opened, env: { ...h.env, ZCLI_OPEN_URL_SCRIPT: opener } };
+}
+
+test('zcli login zai: opens the whole sign-in URL with every "&", ZCode opens no browser, its output is shown', t => {
+  const h = withOpener(t, home(t));
+  const r = zcli(h, ['login', 'zai']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(records(h.record)[0].argv, ['login', 'zai', '--no-browser']);
+  assert.deepEqual(records(h.opened), [[LOGIN_URL]]);
+  assert.ok(r.stdout.includes(LOGIN_URL), r.stdout);
+  assert.match(r.stdout, /Login successful/);
+});
+
+test('zcli login --no-browser given by the user: zcli opens nothing either', t => {
+  const h = withOpener(t, home(t));
+  const r = zcli(h, ['login', 'zai', '--no-browser']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(records(h.record)[0].argv, ['login', 'zai', '--no-browser']);
+  assert.equal(fs.existsSync(h.opened), false);
+  assert.ok(r.stdout.includes(LOGIN_URL), r.stdout);
+});
+
+test('zcli login: the exit code of ZCode is passed on', t => {
+  const h = withOpener(t, home(t), { login_exit: 1 });
+  const r = zcli(h, ['login', 'zai']);
+  assert.equal(r.status, 1);
+  assert.deepEqual(records(h.opened), [[LOGIN_URL]]);
 });

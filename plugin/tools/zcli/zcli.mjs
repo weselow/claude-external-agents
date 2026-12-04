@@ -6,7 +6,7 @@
 //   zcli -p "…"                             model by default (CLI default, see note below)
 //   zcli models                             list models from models.json
 //   zcli login-key                          sign in with a Coding Plan API key (typed hidden, or piped to stdin)
-//   zcli login zai                          sign in through the browser
+//   zcli login zai                          sign in through the browser (zcli opens the sign-in URL itself)
 //
 // Every CLI run gets a temporary copy of the personal provider config: on login the CLI writes its model selection
 // into that file, and without the copy it would be the desktop app's ~/.zcode/v2/provider_config.json.
@@ -18,7 +18,7 @@
 // configureCodingPlanApiKey of the ZCode bundle (zcode-api.mjs). The key never goes to the command line.
 // Note: if the requested model is unavailable, the CLI silently runs another model. To be sure,
 // pass --output-format stream-json and check "providerId"/"modelId" in the events.
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -55,6 +55,45 @@ function run(cmdArgs) {
   const r = spawnSync(process.execPath, [zcode, ...cmdArgs], { env, stdio: 'inherit' });
   if (r.error) { console.error('zcli: ' + r.error.message); return 1; }
   return r.status ?? 1;
+}
+
+// ZCode opens the sign-in URL with `cmd /c start "" <url>` and the URL unquoted, so cmd cuts it at the first "&".
+// zcli runs the login with --no-browser, takes the URL from the CLI output and opens it itself, without a shell.
+function openUrl(url) {
+  const script = process.env.ZCLI_OPEN_URL_SCRIPT; // tests: a Node script that gets the URL instead of a browser
+  const [cmd, cmdArgs] = script ? [process.execPath, [script, url]]
+    : process.platform === 'win32' ? ['rundll32', ['url.dll,FileProtocolHandler', url]]
+    : process.platform === 'darwin' ? ['open', [url]] : ['xdg-open', [url]];
+  return new Promise(resolve => {
+    const p = spawn(cmd, cmdArgs, { stdio: 'ignore', windowsHide: true });
+    p.on('error', e => { console.error(`zcli: could not open the browser (${e.message}) — open the URL above by hand`); resolve(); });
+    p.on('exit', resolve);
+  });
+}
+
+// Copies a CLI stream through and calls onUrl once for the first line that is a bare http(s) URL.
+function watchForUrl(from, to, onUrl) {
+  let tail = '';
+  from.setEncoding('utf8');
+  from.on('data', text => {
+    to.write(text);
+    const lines = (tail + text).split(/\r?\n/);
+    tail = lines.pop();
+    const url = lines.map(l => l.trim()).find(l => /^https?:\/\/\S+$/.test(l));
+    if (url) onUrl(url);
+  });
+}
+
+function runLoginOpeningUrl(cmdArgs) {
+  return new Promise(resolve => {
+    const child = spawn(process.execPath, [zcode, ...cmdArgs, '--no-browser'], { env, stdio: ['inherit', 'pipe', 'pipe'] });
+    let opening = null;
+    const onUrl = url => { opening ??= openUrl(url); };
+    watchForUrl(child.stdout, process.stdout, onUrl);
+    watchForUrl(child.stderr, process.stderr, onUrl);
+    child.on('error', e => { console.error('zcli: ' + e.message); resolve(1); });
+    child.on('close', async code => { await opening; resolve(code ?? 1); });
+  });
 }
 
 function loadModels() {
@@ -227,4 +266,5 @@ async function loginKey() {
 if (rest[0] === 'login-key') process.exit(await loginKey());
 prepareConfigCopy();
 if (selection) console.error(`zcli: model ${selection.providerId}/${selection.modelId} (reasoning: ${selection.options.reasoningLevel})`);
-process.exitCode = run(rest);
+const ownBrowser = rest[0] === 'login' && !rest.includes('--no-browser');
+process.exitCode = ownBrowser ? await runLoginOpeningUrl(rest) : run(rest);

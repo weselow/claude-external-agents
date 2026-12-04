@@ -14,7 +14,9 @@
 // "probe" steps of the scenario, by default a successful turn, appends to "probe_record" and leaves "record" and
 // "sessions" alone. No arguments (the TUI) or "login ...": like the real CLI's login, it writes defaultModelSelection
 // into ZCODE_PERSONAL_PROVIDER_CONFIG_FILE when both config variables are set, else into ~/.zcode/v2/provider_config.json
-// (the desktop app's file), and appends {argv, personal, credentials, secret} to "login_record".
+// (the desktop app's file), and appends {argv, personal, credentials, secret} to "login_record". With "login_url" in the
+// scenario, "login" prints it as the real CLI does: after "Open this URL to sign in:" with --no-browser, else after
+// "Fallback URL:", then "Login successful."; "login_exit" ends the login with that code instead.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -91,6 +93,11 @@ async function runProbe(prompt) {
 
 // What the real CLI does on login (prepareCliProviderRuntimeEnv, persistStandaloneCodingPlanConnection in zcode.cjs).
 function runLogin() {
+  if (scenario.login_url) {
+    const head = argv.includes('--no-browser') ? 'Open this URL to sign in:' : 'Opening browser for Z.AI authorization.\nFallback URL:';
+    process.stdout.write(`${head}\n${scenario.login_url}\n`);
+  }
+  if (scenario.login_exit) { process.stderr.write('Error: Authorization failed. Please retry login.\n'); process.exitCode = scenario.login_exit; return; }
   const own = process.env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE;
   const home = process.env.USERPROFILE || process.env.HOME || os.homedir();
   const personal = own && process.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE ? own : path.join(home, '.zcode', 'v2', 'provider_config.json');
@@ -102,6 +109,7 @@ function runLogin() {
     fs.appendFileSync(scenario.login_record, JSON.stringify({ argv, personal, credentials: process.env.ZCODE_CREDENTIALS_FILE ?? null,
       secret: process.env.ZCODE_CREDENTIAL_SECRET_FILE ?? null }) + '\n');
   }
+  if (scenario.login_url) process.stdout.write('Login successful as tester.\n');
 }
 
 async function runPrompt() {
