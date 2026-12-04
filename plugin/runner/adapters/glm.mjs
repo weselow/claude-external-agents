@@ -21,16 +21,19 @@ const WRITE_TOOLS = new Set(['Write', 'Edit']);
 const CONFIG_COPY = 'zcode-provider-config.json';
 // Informational stderr lines of a healthy run (appendix Б, "Исходы").
 const INFO_LINE = /^ZCode Built-in updated\b/;
-// Live run 2026-12-04: the login files were there, the token of the CLI login had expired. The first request to the model
-// failed with this code, in stderr or in an error event. The files check of doctor cannot see it; the live check
+// Texts of a dead login, in stderr or in a failure event. The files check of doctor cannot see it; the live check
 // (runner/lib/login-check.mjs, supports.login_check) can.
-const LOGIN_FAILED = 'project_token_login_failed';
+// - project_token_login_failed: the browser login, its Z.ai token expired (live run 2026-12-04);
+// - auth_failed / "Provider authentication failed.": a model request answered 401/403, or the z.ai codes 1006/3007 —
+//   a wrong or revoked Coding Plan key (zcode.cjs 0.18.3 classifies them so; reason in error.attribution).
+const LOGIN_FAILED = ['project_token_login_failed', 'auth_failed', 'Provider authentication failed'];
+const saysLoginFailed = text => LOGIN_FAILED.some(m => text.includes(m));
 // The zcli wrapper ships with the plugin; its absolute path works wherever the plugin is installed.
 // Quoted: the install path may hold spaces, and the hint is meant to be pasted into a shell.
 // The browser login keeps no refresh token and dies with its token (CEA-21); a Coding Plan API key does not expire.
 const ZCLI_LOGIN = `"${fileURLToPath(new URL('../../tools/zcli/zcli.cmd', import.meta.url))}" login-key`;
-const LOGIN_HINT = `the CLI login is not valid: sign in with a Coding Plan API key — run ${ZCLI_LOGIN} in a terminal, `
-  + 'then type /login zai-coding-plan-api-key in the ZCode window and paste the key (hidden)';
+const LOGIN_HINT = `the CLI login is not valid: sign in with a Coding Plan API key — run ${ZCLI_LOGIN} in a terminal `
+  + 'and paste the key from the "Personal Coding Plan" page of the z.ai account (the input is hidden)';
 
 /** @type {{disallow: boolean, login_check: boolean}} */
 export const supports = Object.freeze({ disallow: true, login_check: true });
@@ -180,6 +183,11 @@ export function doctor({ settings = {}, env = {} }) {
   ];
 }
 
+/** What tells one CLI login from another: time and size of credentials.json; null without it (login-check.mjs). */
+export function loginStamp({ settings = {}, env = {} }) {
+  try { const s = fs.statSync(zcodePaths(env, settings).credentials); return `${s.mtimeMs}:${s.size}`; } catch { return null; }
+}
+
 /** ZCODE_* and ZAI_* of the parent go; the CLI login files are set for the child only, on every launch. */
 export function envRules({ settings = {}, env = {} }) {
   const { credentials, secret } = zcodePaths(env, settings);
@@ -289,7 +297,7 @@ function outsideWarning(p, state) {
 
 // Only the failure events of the CLI count: a tool output or the model's own text may mention the code.
 function noteLogin(ev, state) {
-  if (JSON.stringify(ev).includes(LOGIN_FAILED)) state.login_failed = true;
+  if (saysLoginFailed(JSON.stringify(ev))) state.login_failed = true;
 }
 
 function onEvent(ev, state) {
@@ -338,15 +346,15 @@ function errorText(stderr_path, exit_code) {
 /**
  * Exit 0, a result and resultType success — completed; exit 0 with another resultType — failed with it; exit 0
  * without result (or without turn.completed) — no_result; exit 1 and others — cli_error; 129/130/143 or a signal — terminated.
- * A failed round with project_token_login_failed in stderr or in a failure event is login_required, with the way to sign in.
+ * A failed round with a LOGIN_FAILED text in stderr or in a failure event is login_required, with the way to sign in.
  * @param {import('./interface.mjs').FinishContext} ctx @returns {import('./interface.mjs').Outcome}
  */
 export function finish(ctx) {
   const out = outcomeOf(ctx);
-  if (out.status !== 'failed' || !(ctx.state.login_failed || stderrText(ctx.stderr_path).includes(LOGIN_FAILED))) return out;
+  if (out.status !== 'failed' || !(ctx.state.login_failed || saysLoginFailed(stderrText(ctx.stderr_path)))) return out;
   // The CLI text of both places (stderr, the failure event), without repeating one text.
   const said = [out.message, ctx.state.login_failed ? ctx.state.failure : null].filter((text, i, all) => text && all.indexOf(text) === i);
-  return { ...out, reason: 'login_required', message: [...(said.length ? said : [LOGIN_FAILED]), LOGIN_HINT].join('\n') };
+  return { ...out, reason: 'login_required', message: [...(said.length ? said : [LOGIN_FAILED[0]]), LOGIN_HINT].join('\n') };
 }
 
 function stderrText(stderr_path) {

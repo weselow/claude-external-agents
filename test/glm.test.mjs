@@ -9,6 +9,7 @@ import * as glm from '../plugin/runner/adapters/glm.mjs';
 import { windowsCommandLineLength, WINDOWS_COMMAND_LINE_MAX } from '../plugin/runner/adapters/common.mjs';
 import { loadModels, resolveModel } from '../plugin/runner/lib/agents.mjs';
 import { mergeConfig, readJsonFile } from '../plugin/runner/lib/config.mjs';
+import { checkLogin } from '../plugin/runner/lib/login-check.mjs';
 import { isAlive, killTree } from '../plugin/runner/lib/proc.mjs';
 import { openStore } from '../plugin/runner/lib/store.mjs';
 import { NASTY, NASTY_NORMALIZED, REPORT } from './fixtures.mjs';
@@ -395,6 +396,20 @@ test('check 27, glm finish: the words in the output of a tool or in a finished r
   assert.equal(other.message, 'Error: provider rejected the request');
 });
 
+// R4 (CEA-21): zcode 0.18.3 maps HTTP 401/403 of a model request (a wrong or revoked Coding Plan key) and the z.ai
+// codes 1006/3007 to reason auth_failed, message "Provider authentication failed." (turn.failed, attribution.reason).
+const KEY_REJECTED = { print: envelope('turn.failed', { error: { type: 'provider_not_configured', message: 'Provider authentication failed.',
+  attribution: { reason: 'auth_failed', providerId: PROVIDER, modelId: 'GLM-5.4' }, retryable: false }, turnPhase: 'model' }) };
+
+test('check 27, glm finish: a rejected Coding Plan key (HTTP 401, auth_failed) is login_required too', t => {
+  const ev1 = finishWith(t, { lines: [ev.title(), KEY_REJECTED], exit_code: 0 });
+  assert.deepEqual([ev1.status, ev1.reason], ['failed', 'login_required']);
+  assert.match(ev1.message, /Provider authentication failed/);
+  assert.ok(ev1.message.includes(ZCLI_LOGIN), ev1.message);
+  const err = finishWith(t, { lines: [ev.title()], exit_code: 1, stderr: 'Error: Provider authentication failed. (traceId: tr_9)\n' });
+  assert.deepEqual([err.status, err.reason], ['failed', 'login_required']);
+});
+
 // ---- through the worker ----
 
 /** A store with glm tasks; the CLI is fake-zcode.mjs, the home with ~/.zcode is a temp one. */
@@ -720,4 +735,52 @@ test('glm submit: a live login passes the check; the task is made as before', as
   assert.equal(out.r.json.ok, true);
   assert.equal(out.tasks().length, 1);
   assert.equal(s.probes().length, 1);
+});
+
+// R5: a passed check is remembered for a while per agent and provider; a change of credentials.json forgets it.
+test('glm submit: a passed login check is remembered; a new login (credentials.json changed) or a failed check is checked again', async t => {
+  let state = null;
+  t.after(() => state && workersGone(state)); // before the temp dirs: hooks run in order
+  const plugin = pluginCopy(t);
+  const dir = tmpDir(t);
+  state = path.join(dir, 'state');
+  const repo = tmpRepo(t);
+  const z = zcodeHome(t);
+  const statement = path.join(dir, 'statement.md');
+  fs.writeFileSync(statement, 'Задача\n');
+  let s = probeScenario(t);
+  let n = 0;
+  const submit = () => runCli(['submit', '--agent', 'glm', '--repo', repo, '--base', 'master', '--statement', statement, '--request-id', `r${++n}`, '--model', 'flash'],
+    { entry: plugin.entry, env: { AGENT_TASK_STATE_DIR: state, ZCODE_CLI_PATH: FAKE_ZCODE, AGENT_FAKE_SCENARIO: s.file, ...z.env } });
+  const first = submit();
+  assert.equal(first.code, 0, first.stdout + first.stderr);
+  assert.equal(submit().code, 0);
+  assert.equal(s.probes().length, 1, 'the second submit uses the remembered check');
+  const later = new Date(Date.now() + 5000);
+  fs.utimesSync(z.credentials, later, later);
+  assert.equal(submit().code, 0);
+  assert.equal(s.probes().length, 2, 'a new login is checked');
+  s = probeScenario(t, LOGIN_FAILED);
+  fs.utimesSync(z.credentials, new Date(Date.now() + 9000), new Date(Date.now() + 9000));
+  assert.equal(submit().code, 3);
+  assert.equal(submit().code, 3, 'a failed check is not remembered');
+  assert.equal(s.probes().length, 2);
+});
+
+// R1: the temp dir of the check may stay busy on Windows (a process the CLI left); the check still answers.
+test('login check: a temp dir that cannot be removed is reported, not thrown', async t => {
+  const held = [];
+  t.after(() => held.forEach(child => child.kill()));
+  const adapter = { supports: { login_check: true },
+    resolveCli: () => ({ script: '-e', version: null }),
+    envRules: () => ({ strip: [], set: {} }),
+    // A process left with its cwd in the check's dir: Windows will not remove the dir.
+    prepareLaunch: ctx => { held.push(spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { cwd: ctx.worktree, stdio: 'ignore', windowsHide: true })); return { args: ['0'], env: {} }; },
+    parseLine: () => null,
+    finish: () => ({ status: 'completed', reason: null }) };
+  const lines = [];
+  const ctx = { env: cleanEnv(), config: () => ({ agents: {}, env_keep: [] }), stderr: s => lines.push(s), stateRoot: () => tmpDir(t) };
+  const r = await checkLogin({ agent: 'fake', adapter, ctx, model: 'p/m', effort: null });
+  assert.equal(r.ok, true);
+  if (process.platform === 'win32') assert.match(lines.join(''), /could not remove/);
 });

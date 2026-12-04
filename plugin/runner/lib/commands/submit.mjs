@@ -142,7 +142,7 @@ function prepare(ctx, task, opts, statement) {
 // A dead login fails every round; told before anything is made, the round is not spent. Other failures of the check
 // are left to the round itself: it reports them with its log.
 async function assertLogin(opts, ctx, { adapter, model, effort }) {
-  const login = await checkLogin({ agent: opts.agent, adapter, ctx, model, effort });
+  const login = await checkLogin({ agent: opts.agent, adapter, ctx, model, effort, remember: true });
   if (login?.reason === 'login_required') throw new RunnerError('login_required', login.detail);
 }
 
