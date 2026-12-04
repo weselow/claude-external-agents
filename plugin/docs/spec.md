@@ -1,8 +1,8 @@
 # Техзадание: agent-task, версия 1
 
 Общее техзадание на runner и навык `agent-task`. Сведено из
-[docs/agents/codex.md](agents/codex.md) и [docs/agents/glm.md](agents/glm.md)
-с учётом [docs/decisions.md](decisions.md). Общая часть (разделы 1–13)
+[docs/agents/codex.md](../../docs/agents/codex.md) и [docs/agents/glm.md](../../docs/agents/glm.md)
+с учётом [docs/decisions.md](../../docs/decisions.md). Общая часть (разделы 1–13)
 описывает всё, что не зависит от исполнителя. Приложения А (Codex) и Б (zcode,
 модели GLM) — только то, что различается. Проверенные факты CLI и примеры
 команд остаются в `docs/agents/*.md`; при расхождении с ними действует этот файл.
@@ -848,7 +848,7 @@ worktree (блокировка отпущена), до записи их имё�
     `model_unavailable` и подсказкой (`models list`, другая `--model`); любая
     другая ошибка остаётся `turn_failed` (CEA-13). Авто; найдена живым прогоном.
 27. `glm`: `project_token_login_failed` в stderr или в событии сбоя — `failed`
-    с причиной `login_required` и подсказкой `tools/zcli/zcli.cmd login zai`; то
+    с причиной `login_required` и подсказкой `"<плагин>\tools\zcli\zcli.cmd" login zai` (полный путь в кавычках); то
     же слово в выводе инструмента или в тексте модели вхождением не считается
     (CEA-13). Авто; найдена живым прогоном.
 28. `codex`: `helper_sandbox_lock_failed` в выводе команды модели — предупреждение
@@ -897,7 +897,7 @@ worktree (блокировка отпущена), до записи их имё�
 
 ### Решено 2026-12-03
 
-Решения ведущего, записаны в [docs/decisions.md](decisions.md), пп. 9–15.
+Решения ведущего, записаны в [docs/decisions.md](../../docs/decisions.md), пп. 9–15.
 
 6. **Codex: пользовательский конфиг.** Решено: `~/.codex/config.toml` не
    отключается (MCP-серверы и вход — выбор пользователя), но модель, усилие и
@@ -926,7 +926,7 @@ worktree (блокировка отпущена), до записи их имё�
 
 Исполнитель `codex`. Синтаксис сверен по справке codex-cli 0.160.0
 (2026-12-03); поведение с моделью не проверялось. Команды целиком — в
-[docs/agents/codex.md](agents/codex.md).
+[docs/agents/codex.md](../../docs/agents/codex.md).
 
 | Что | Codex |
 |---|---|
@@ -953,7 +953,7 @@ worktree (блокировка отпущена), до записи их имё�
 ## Приложение Б. zcode (GLM)
 
 Исполнитель `glm`. Факты проверены 2026-12-03 на zcode 0.18.3 (таблица
-«Проверенные факты CLI» в [docs/agents/glm.md](agents/glm.md)); справка 0.18.3
+«Проверенные факты CLI» в [docs/agents/glm.md](../../docs/agents/glm.md)); справка 0.18.3
 сверена повторно. Рабочий образец выбора модели и отдельного входа —
 `tools/zcli/zcli.mjs`.
 
@@ -970,7 +970,7 @@ worktree (блокировка отпущена), до записи их имё�
 | Отчёт | `response` события `result` → `report.md`; последний блок кода с пометкой `json` → `report.json`. `reportInstructions`: «в конце — ровно один блок кода `json` по схеме» |
 | Исходы | `resultType` — в `payload` события `turn.completed` (в `result` его нет), берётся последний. Код 0, есть `result` и `resultType=success` — `completed`; код 0 и другой `resultType` (`cancelled`, `error_max_turns`, `error_max_budget`, `error_during_execution`, `error_max_tool_calls`) — `failed` с этим `resultType`; код 0 без `result` или без `turn.completed` — `failed`, `no_result` (с текстом `turn.failed`, если было); код 1 и прочие — `failed`, `cli_error` с текстом `Error: …` из stderr; `project_token_login_failed` в stderr или в событии сбоя (`turn.failed`, `error`) делает причину `login_required` с подсказкой войти заново (проверка 27). Строки stderr вроде `ZCode Built-in updated …` ошибкой не считать; коды 129, 130, 143 (SIGHUP, SIGINT, SIGTERM) — `terminated` |
 | Расход | `result.usage` (`inputTokens`, `outputTokens`, `cacheReadTokens`); доля контекста — `projection.contextUsed / contextWindow` |
-| Вход в аккаунт | своё хранилище CLI, отдельно от приложения: `ZCODE_CREDENTIALS_FILE` и `ZCODE_CREDENTIAL_SECRET_FILE` (по умолчанию `~/.zcode/cli/credentials.json` и `~/.zcode/cli/credential.secret`, как в `zcli`; другие пути — `agents.glm.credentials_file` и `agents.glm.credential_secret_file`) — только дочернему процессу, при каждом запуске, никогда глобально. Вход один раз: `tools/zcli/zcli.cmd login zai`. `doctor` проверяет, что оба файла есть, но не что вход ещё действует (истёкший вход виден только при первом запросе к модели: `login_required`) |
+| Вход в аккаунт | своё хранилище CLI, отдельно от приложения: `ZCODE_CREDENTIALS_FILE` и `ZCODE_CREDENTIAL_SECRET_FILE` (по умолчанию `~/.zcode/cli/credentials.json` и `~/.zcode/cli/credential.secret`, как в `zcli`; другие пути — `agents.glm.credentials_file` и `agents.glm.credential_secret_file`) — только дочернему процессу, при каждом запуске, никогда глобально. Вход один раз: `"<плагин>\tools\zcli\zcli.cmd" login zai` (так его пишут подсказки runner — полный путь в кавычках). `doctor` проверяет, что оба файла есть, но не что вход ещё действует (истёкший вход виден только при первом запросе к модели: `login_required`) |
 | Песочница | нет. `--mode yolo` (для `-p` и так по умолчанию; другие режимы в headless дают отказы вместо вопросов). `--disallow` → `--disallowed-tools`. `AskUserQuestion` CLI отклоняет сам |
 | Надзор | песочницы нет, поэтому модуль по событиям копит в `warnings`: `permission_denied` — `permission.resolved` с `decision: deny` (инструмент, причина); `write_outside_worktree` — `tool.updated` инструмента `Write` или `Edit` с путём (`input.path`, `input.file_path`) вне worktree, по разу на путь. Состав полей `tool.updated` уточнить по `events.jsonl` живого прогона (CEA-7). Запись командой оболочки так не видна: это надзор, а не защита |
 | Окружение | кроме общего — удалить `ZCODE_*`, `ZAI_*` (кроме `env_keep`), затем задать переменные входа и конфигов |
@@ -980,4 +980,4 @@ worktree (блокировка отпущена), до записи их имё�
 
 Риски zcode (недокументированные `--output-format` и переменные конфигов,
 непроверенные режимы, вход поверх общего файла приложения) — раздел «Риски и
-открытые вопросы» в [docs/agents/glm.md](agents/glm.md).
+открытые вопросы» в [docs/agents/glm.md](../../docs/agents/glm.md).

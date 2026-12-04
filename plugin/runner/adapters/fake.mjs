@@ -1,13 +1,12 @@
-// Agent module "fake" (docs/spec.md, section 13): a test stand-in that runs runner/test/fake-cli.mjs.
+// Agent module "fake" (docs/spec.md, section 13): a test stand-in that runs test/fake-cli.mjs of the repository.
 // Registered only with AGENT_TASK_TEST_ADAPTERS=1 (runner/lib/agents.mjs).
 // Its events are JSON lines: {"type": "session", "id"}, {"type": "model", "id"},
 // {"type": "warning", "code", "message"}, {"type": "result", "text", "ok"?, "usage"?, "context"?}.
-// Settings (config "agents.fake"): script — path of the CLI script; prompt: "stdin" (default) or "arg".
+// Settings (config "agents.fake"): script — path of the CLI script, required (the tests live outside the plugin);
+// prompt: "stdin" (default) or "arg".
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
-const DEFAULT_SCRIPT = fileURLToPath(new URL('../test/fake-cli.mjs', import.meta.url));
 const STDERR_TAIL = 2000;
 // Exit codes of a stop by SIGHUP, SIGINT, SIGTERM.
 const SIGNAL_CODES = new Set([129, 130, 143]);
@@ -19,7 +18,8 @@ export const reportInstructions = 'В конце сообщения — ровн
 
 /** @param {import('./interface.mjs').AdapterConfig} cfg @returns {import('./interface.mjs').CliInfo} */
 export function resolveCli({ settings = {} }) {
-  const script = settings.script ?? DEFAULT_SCRIPT;
+  const script = settings.script;
+  if (!script) throw new Error('fake CLI script not set: agents.fake.script in the config');
   if (!fs.existsSync(script)) throw new Error(`fake CLI script not found: ${script}`);
   return { script, version: 'fake-cli 1' };
 }

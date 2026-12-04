@@ -5,8 +5,8 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { prepareWorktree, snapshot, snapshotRef } from '../lib/git.mjs';
-import { openStore } from '../lib/store.mjs';
+import { prepareWorktree, snapshot, snapshotRef } from '../plugin/runner/lib/git.mjs';
+import { openStore } from '../plugin/runner/lib/store.mjs';
 import { git, pluginCopy, runCli, tmpDir } from './helpers.mjs';
 
 const ID = 'CEA-99';

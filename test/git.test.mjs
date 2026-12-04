@@ -5,8 +5,8 @@ import path from 'node:path';
 import {
   assertWorktreeFree, deleteBranch, leftoverPrepare, messageCommit, moveBranch, prepareWorktree, removeWorktree, repoLock, repoRoot, resolveBase,
   rollbackPrepare, snapshot, snapshotRef, worktreeBusy, writeDiffs,
-} from '../lib/git.mjs';
-import { openStore } from '../lib/store.mjs';
+} from '../plugin/runner/lib/git.mjs';
+import { openStore } from '../plugin/runner/lib/store.mjs';
 import { git, tmpDir } from './helpers.mjs';
 
 // A repository in <tmp>/repo, so the default worktree root <tmp>/.agent-worktrees stays inside the temp dir.

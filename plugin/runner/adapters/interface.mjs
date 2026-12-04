@@ -1,5 +1,5 @@
 // Agent module interface (docs/spec.md, section 13). Every runner/adapters/<agent>.mjs exports these
-// names; the registry (runner/lib/agents.mjs) checks them on load, runner/test/agents.test.mjs too.
+// names; the registry (runner/lib/agents.mjs) checks them on load, test/agents.test.mjs too.
 // The common part knows nothing about CLI flags; a module knows nothing about the store, git or rounds
 // beyond what it is given. Functions may return a value or a Promise: callers always await.
 

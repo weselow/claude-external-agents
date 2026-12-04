@@ -9,7 +9,7 @@ const ADAPTERS = Object.freeze({
   codex: '../adapters/codex.mjs',
   glm: '../adapters/glm.mjs',
 });
-// The test stand-in over runner/test/fake-cli.mjs (section 13). Users never see it: it is registered only
+// The test stand-in over test/fake-cli.mjs (section 13). Users never see it: it is registered only
 // while the tests set AGENT_TASK_TEST_ADAPTERS=1, so --agent fake, models list and doctor leave it out.
 const TEST_ADAPTERS = Object.freeze({ fake: '../adapters/fake.mjs' });
 

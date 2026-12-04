@@ -3,14 +3,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { mergeConfig, readJsonFile } from '../lib/config.mjs';
-import { isAlive, killTree, processStartTime, spawnDetached } from '../lib/proc.mjs';
-import { openStore } from '../lib/store.mjs';
+import { mergeConfig, readJsonFile } from '../plugin/runner/lib/config.mjs';
+import { isAlive, killTree, processStartTime, spawnDetached } from '../plugin/runner/lib/proc.mjs';
+import { openStore } from '../plugin/runner/lib/store.mjs';
 import { NASTY, NASTY_NORMALIZED, REPORT } from './fixtures.mjs';
-import { cleanEnv, git, pluginCopy, repoRoot, runCli, tmpDir, tmpRepo } from './helpers.mjs';
+import { cleanEnv, git, pluginCopy, pluginRoot, repoRoot, runCli, tmpDir, tmpRepo } from './helpers.mjs';
 
-const FAKE_CLI = path.join(repoRoot, 'runner', 'test', 'fake-cli.mjs');
-const DEFAULTS = readJsonFile(path.join(repoRoot, 'config', 'config.json'));
+const FAKE_CLI = path.join(repoRoot, 'test', 'fake-cli.mjs');
+const DEFAULTS = readJsonFile(path.join(pluginRoot, 'config', 'config.json'));
 const ID = 'CEA-T';
 const MODEL = 'fake/model-a';
 

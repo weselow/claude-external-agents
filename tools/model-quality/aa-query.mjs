@@ -1,4 +1,4 @@
-// Look up our models (config/models.json, field aa_slug) in the Artificial Analysis table
+// Look up our models (plugin/config/models.json, field aa_slug) in the Artificial Analysis table
 // (aa-models.csv written by aa-extract.mjs): one line per model and reasoning level.
 //
 // Usage: node aa-query.mjs [--json] [--csv <aa-models.csv>] [--models <models.json>]
@@ -78,7 +78,7 @@ function toTable(results) {
 }
 
 function parseArgs(argv) {
-  const opts = { json: false, csv: join(here, "aa-models.csv"), models: join(here, "..", "..", "config", "models.json") };
+  const opts = { json: false, csv: join(here, "aa-models.csv"), models: join(here, "..", "..", "plugin", "config", "models.json") };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--json") opts.json = true;

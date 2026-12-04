@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { openStore, TERMINAL_STATUSES } from '../lib/store.mjs';
+import { openStore, TERMINAL_STATUSES } from '../plugin/runner/lib/store.mjs';
 import { tmpDir } from './helpers.mjs';
 
 // A clock the test moves by hand.

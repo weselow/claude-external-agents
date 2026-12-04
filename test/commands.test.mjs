@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { tmpDir, tmpRepo, pluginCopy, runCli, git } from './helpers.mjs';
+import { tmpDir, tmpRepo, pluginCopy, pluginRoot, runCli, git } from './helpers.mjs';
 
 const MODELS = {
   codex: { default: 'gpt-test', models: [{ id: 'gpt-test', aliases: [], reasoning_levels: ['low', 'high'], default_level: 'high', enabled: true }] },
@@ -69,7 +69,7 @@ test('submit: a missing statement file is bad_args before anything is created', 
 });
 
 test('submit: valid inputs pass validation — model and effort resolved, --disallow allowed for glm', async t => {
-  const { validate } = await import('../lib/commands/submit.mjs');
+  const { validate } = await import('../plugin/runner/lib/commands/submit.mjs');
   const s = submitSetup(t);
   const out = await validate({ agent: 'glm', disallow: 'Bash', effort: 'max', statement: s.statement }, { models: () => MODELS, env: {} });
   assert.deepEqual({ model: out.model, effort: out.effort }, { model: 'acc/GLM-5.4', effort: 'max' });
@@ -89,6 +89,18 @@ test('models list: every agent with its default and models; --agent filters', t 
   const bad = runCli(['models', 'list', '--agent', 'nope'], { entry, env });
   assert.equal(bad.code, 2);
   assert.equal(bad.json.error.code, 'bad_args');
+});
+
+// What the marketplace installs is plugin/ alone ("source": "./plugin"): the runner must not reach outside it.
+test('models list from a copy of plugin/ alone: the installed plugin works by itself', t => {
+  const root = tmpDir(t, 'agent-task-installed-');
+  fs.cpSync(pluginRoot, path.join(root, 'plugin'), { recursive: true });
+  const entry = path.join(root, 'plugin', 'runner', 'agent-task.mjs');
+  const r = runCli(['models', 'list'], { entry, env: { AGENT_TASK_STATE_DIR: path.join(tmpDir(t), 's') } });
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.json.ok, true);
+  assert.deepEqual(Object.keys(r.json.agents).sort(), ['codex', 'glm']);
+  assert.ok(r.json.agents.glm.models.length > 0, 'the shipped models.json is read from the copy');
 });
 
 test('models list: an agent missing from models.json shows an empty section', t => {

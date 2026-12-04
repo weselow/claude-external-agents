@@ -4,8 +4,8 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import fs from 'node:fs';
-import { envValue, isFile, probeCli, windowsCommandLineLength, WINDOWS_COMMAND_LINE_MAX } from '../adapters/common.mjs';
-import { repoRoot, tmpDir } from './helpers.mjs';
+import { envValue, isFile, probeCli, windowsCommandLineLength, WINDOWS_COMMAND_LINE_MAX } from '../plugin/runner/adapters/common.mjs';
+import { tmpDir } from './helpers.mjs';
 
 test('common windowsCommandLineLength: arguments quoted as libuv quotes them for CreateProcessW', () => {
   const len = a => windowsCommandLineLength([a]);

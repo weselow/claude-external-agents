@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnDetached, processStartTime, isAlive, killTree } from '../lib/proc.mjs';
+import { spawnDetached, processStartTime, isAlive, killTree } from '../plugin/runner/lib/proc.mjs';
 import { tmpDir, until } from './helpers.mjs';
 
 // A script that starts a sleeping child (same process tree), writes its pid, then sleeps itself.

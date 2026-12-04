@@ -4,12 +4,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isAlive } from '../lib/proc.mjs';
-import { openStore } from '../lib/store.mjs';
+import { isAlive } from '../plugin/runner/lib/proc.mjs';
+import { openStore } from '../plugin/runner/lib/store.mjs';
 
-export const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-export const entry = path.join(repoRoot, 'runner', 'agent-task.mjs');
-const testDir = path.join(repoRoot, 'runner', 'test');
+export const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+// What the marketplace installs ("source": "./plugin"); the tests stay outside it.
+export const pluginRoot = path.join(repoRoot, 'plugin');
+export const entry = path.join(pluginRoot, 'runner', 'agent-task.mjs');
 
 /** Polls cond() until it is true or ms pass. */
 export async function until(cond, ms = 10_000, step = 100) {
@@ -48,7 +49,7 @@ export function tmpDir(t, prefix = 'agent-task-test-') {
 export function pluginCopy(t, { models, config } = {}) {
   const root = tmpDir(t, 'agent-task-plugin-');
   for (const dir of ['runner', 'config', 'templates']) {
-    fs.cpSync(path.join(repoRoot, dir), path.join(root, dir), { recursive: true, filter: src => !src.startsWith(testDir) });
+    fs.cpSync(path.join(pluginRoot, dir), path.join(root, dir), { recursive: true });
   }
   if (models) fs.writeFileSync(path.join(root, 'config', 'models.json'), JSON.stringify(models));
   if (config) fs.writeFileSync(path.join(root, 'config', 'config.json'), JSON.stringify(config));

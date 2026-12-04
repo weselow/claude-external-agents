@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { agentNames, assertAgent, loadAdapter, assertSupported, loadModels, resolveModel } from '../lib/agents.mjs';
-import { ADAPTER_EXPORTS } from '../adapters/interface.mjs';
-import { repoRoot } from './helpers.mjs';
+import { agentNames, assertAgent, loadAdapter, assertSupported, loadModels, resolveModel } from '../plugin/runner/lib/agents.mjs';
+import { ADAPTER_EXPORTS } from '../plugin/runner/adapters/interface.mjs';
+import { pluginRoot } from './helpers.mjs';
 
 const MODELS = {
   glm: {
@@ -109,7 +109,7 @@ test('models: an agent without models or default is unknown_model with a hint', 
 });
 
 test('models: the shipped config/models.json loads and its defaults resolve', () => {
-  const models = loadModels(path.join(repoRoot, 'config', 'models.json'));
+  const models = loadModels(path.join(pluginRoot, 'config', 'models.json'));
   for (const agent of agentNames().filter(a => a !== 'fake')) assert.ok(models[agent], agent);
   assert.equal(resolveModel(models, 'glm', {}).model, 'account:zai-individual-coding-plan/GLM-5.4');
 });
