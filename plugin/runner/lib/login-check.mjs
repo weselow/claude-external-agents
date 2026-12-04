@@ -91,8 +91,11 @@ async function probe(adapter, { dir, settings, env, model, effort, cfg }) {
 
 // ---- the memory of passed checks: <state root>/login-check.json, {"<agent> <provider>": {at, stamp}} ----
 
+// None yet, broken or not an object (CEA-24 R9): check again.
 function readMemory(file) {
-  try { return JSON.parse(fs.readFileSync(file, 'utf8')) ?? {}; } catch { return {}; } // none yet or broken: check again
+  let all;
+  try { all = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return {}; }
+  return all && typeof all === 'object' && !Array.isArray(all) ? all : {};
 }
 
 /** Never throws: a memory that cannot be written only costs another check. */
@@ -119,10 +122,14 @@ function keyOf(agent, model) {
  * dead login. Never throws; stderr(text) is told when the memory cannot be written.
  */
 export function forgetLogin({ stateRoot, agent, model, stderr }) {
-  const file = path.join(stateRoot, MEMORY_FILE);
-  const key = keyOf(agent, model);
-  if (!(key in readMemory(file))) return;
-  writeMemory({ stderr }, file, all => { const { [key]: _, ...rest } = all; return rest; });
+  try {
+    const file = path.join(stateRoot, MEMORY_FILE);
+    const key = keyOf(agent, model);
+    if (!(key in readMemory(file))) return;
+    writeMemory({ stderr }, file, all => { const { [key]: _, ...rest } = all; return rest; });
+  } catch (e) {
+    stderr?.(`agent-task: login check memory: ${e.message}\n`); // no state root: nothing remembered there
+  }
 }
 
 async function memoryOf({ agent, adapter, ctx, model }) {
@@ -142,14 +149,12 @@ function recall(mem) {
 
 // ---- the check ----
 
+// ctx.stateRoot() throws when there is none; forgetLogin then reports it.
+const stateRootOf = ctx => { try { return ctx.stateRoot(); } catch { return undefined; } };
+
 function removeDir(dir, ctx) {
   try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }); }
   catch (e) { ctx.stderr?.(`agent-task: login check: could not remove ${dir}: ${e.message}\n`); } // busy on Windows: a process the CLI left
-}
-
-function forgetQuietly({ agent, ctx, model }) {
-  try { forgetLogin({ stateRoot: ctx.stateRoot(), agent, model, stderr: ctx.stderr }); }
-  catch (e) { ctx.stderr?.(`agent-task: login check memory: ${e.message}\n`); } // no state root: nothing remembered there
 }
 
 async function probeOnce({ agent, adapter, ctx, model, effort }) {
@@ -181,7 +186,7 @@ export async function checkLogin({ agent, adapter, ctx, model, effort, remember 
   }
   const result = await probeOnce({ agent, adapter, ctx, model, effort });
   if (mem) writeMemory(ctx, mem.file, all => { const { [mem.key]: _, ...rest } = all; return result.ok ? { ...rest, [mem.key]: { at: Date.now(), stamp: mem.stamp } } : rest; });
-  else if (result.reason === 'login_required') forgetQuietly({ agent, ctx, model });
+  else if (result.reason === 'login_required') forgetLogin({ stateRoot: stateRootOf(ctx), agent, model, stderr: ctx.stderr });
   ctx.stderr?.(`agent-task: login check of ${agent} (${model}): ${result.ok ? 'ok' : result.reason}, ${Date.now() - t0} ms\n`);
   return result;
 }

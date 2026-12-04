@@ -9,7 +9,7 @@ import * as glm from '../plugin/runner/adapters/glm.mjs';
 import { windowsCommandLineLength, WINDOWS_COMMAND_LINE_MAX } from '../plugin/runner/adapters/common.mjs';
 import { loadModels, resolveModel } from '../plugin/runner/lib/agents.mjs';
 import { mergeConfig, readJsonFile } from '../plugin/runner/lib/config.mjs';
-import { checkLogin } from '../plugin/runner/lib/login-check.mjs';
+import { checkLogin, forgetLogin } from '../plugin/runner/lib/login-check.mjs';
 import { isAlive, killTree } from '../plugin/runner/lib/proc.mjs';
 import { openStore } from '../plugin/runner/lib/store.mjs';
 import { NASTY, NASTY_NORMALIZED, REPORT } from './fixtures.mjs';
@@ -868,4 +868,16 @@ test('login check: a temp dir that cannot be removed is reported, not thrown', a
   const r = await checkLogin({ agent: 'fake', adapter, ctx, model: 'p/m', effort: null });
   assert.equal(r.ok, true);
   if (process.platform === 'win32') assert.match(lines.join(''), /could not remove/);
+});
+
+// CEA-24 R9: "never throws" — also for a memory file that holds JSON but not an object, and without a state root.
+test('forgetLogin: a memory file with JSON that is not an object, or no state root, is no throw', t => {
+  for (const text of ['5', '"x"', 'null', '[1]', 'true']) {
+    const state = tmpDir(t);
+    fs.writeFileSync(path.join(state, 'login-check.json'), text);
+    assert.doesNotThrow(() => forgetLogin({ stateRoot: state, agent: 'glm', model: 'p/m', stderr: () => {} }), text);
+  }
+  const lines = [];
+  assert.doesNotThrow(() => forgetLogin({ stateRoot: undefined, agent: 'glm', model: 'p/m', stderr: s => lines.push(s) }));
+  assert.match(lines.join(''), /login check memory/);
 });
