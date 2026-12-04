@@ -25,9 +25,10 @@ const INFO_LINE = /^ZCode Built-in updated\b/;
 // failed with this code, in stderr or in an error event; "doctor" sees only the files.
 const LOGIN_FAILED = 'project_token_login_failed';
 // The zcli wrapper ships with the plugin; its absolute path works wherever the plugin is installed.
-const ZCLI = fileURLToPath(new URL('../../tools/zcli/zcli.cmd', import.meta.url));
+// Quoted: the install path may hold spaces, and the hint is meant to be pasted into a shell.
+const ZCLI_LOGIN = `"${fileURLToPath(new URL('../../tools/zcli/zcli.cmd', import.meta.url))}" login zai`;
 const LOGIN_HINT = 'the CLI login is not valid (the login files exist, but the token does not work): sign in again with '
-  + `${ZCLI} login zai (a browser opens)`;
+  + `${ZCLI_LOGIN} (a browser opens)`;
 
 /** @type {{disallow: boolean}} */
 export const supports = Object.freeze({ disallow: true });
@@ -161,7 +162,7 @@ function loginCheck(settings, env) {
   const { credentials, secret } = zcodePaths(env, settings);
   const missing = [credentials, secret].filter(f => !isFile(f));
   return missing.length
-    ? { name: 'login', ok: false, detail: `missing ${missing.join(', ')}; sign in once: ${ZCLI} login zai` }
+    ? { name: 'login', ok: false, detail: `missing ${missing.join(', ')}; sign in once: ${ZCLI_LOGIN}` }
     : { name: 'login', ok: true, detail: `${credentials}, ${secret}` };
 }
 

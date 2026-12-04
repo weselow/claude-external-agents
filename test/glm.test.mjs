@@ -16,6 +16,8 @@ import { cleanEnv, git, pluginCopy, pluginRoot, repoRoot, runCli, tmpDir, tmpRep
 
 const FAKE_ZCODE = path.join(repoRoot, 'test', 'fake-zcode.mjs');
 const ZCLI = path.join(pluginRoot, 'tools', 'zcli', 'zcli.cmd');
+// The install path may hold spaces (C:\Users\Ivan Petrov\...): the hint quotes it so it can be pasted into a shell.
+const ZCLI_LOGIN = `"${ZCLI}" login zai`;
 const DEFAULTS = readJsonFile(path.join(pluginRoot, 'config', 'config.json'));
 const SHIPPED_MODELS = loadModels(path.join(pluginRoot, 'config', 'models.json'));
 const PROVIDER = 'account:zai-individual-coding-plan';
@@ -168,7 +170,7 @@ test('glm doctor: no login files, no configs, no CLI — failed checks naming th
   assert.equal(c.cli.ok, false);
   assert.equal(c.login.ok, false);
   assert.ok(c.login.detail.includes(z.credentials));
-  assert.ok(c.login.detail.includes(ZCLI + ' login zai'), c.login.detail);
+  assert.ok(c.login.detail.includes(ZCLI_LOGIN), c.login.detail);
   assert.equal(c.personal_config.ok, false);
   assert.equal(c.builtin_config.ok, false);
   const broken = zcodeHome(t, { personal: '{ nope' });
@@ -372,7 +374,7 @@ test('check 27, glm finish: project_token_login_failed in stderr is failed/login
   const o = finishWith(t, { lines: [ev.title()], exit_code: 1, stderr: 'ZCode Built-in updated 50 source=CDN\n' + LOGIN_ERROR + '\n' });
   assert.deepEqual([o.status, o.reason, o.session_id], ['failed', 'login_required', SESSION]);
   assert.ok(o.message.includes(LOGIN_ERROR), 'the CLI text stays: ' + o.message);
-  assert.ok(o.message.includes(ZCLI + ' login zai'), 'the absolute path of the shipped zcli: ' + o.message);
+  assert.ok(o.message.includes(ZCLI_LOGIN), 'the quoted absolute path of the shipped zcli: ' + o.message);
 });
 
 test('check 27, glm finish: the same code in a turn.failed event is login_required, with any exit code', t => {
@@ -381,7 +383,7 @@ test('check 27, glm finish: the same code in a turn.failed event is login_requir
     const o = finishWith(t, { lines: [ev.title(), failed], exit_code });
     assert.deepEqual([o.status, o.reason], ['failed', 'login_required'], 'exit ' + exit_code);
     assert.match(o.message, /project_token_login_failed: sign in again/);
-    assert.match(o.message, /zcli\.cmd login zai/);
+    assert.match(o.message, /zcli\.cmd" login zai/);
   }
 });
 
@@ -607,7 +609,7 @@ test('check 27 through the worker: an expired CLI login ends the round as failed
   s.worker('CEA-G', s.open('CEA-G'));
   const res = s.result('CEA-G', 1);
   assert.deepEqual([res.status, res.reason, res.exit_code], ['failed', 'login_required', 1]);
-  assert.match(res.message, /zcli\.cmd login zai/);
+  assert.match(res.message, /zcli\.cmd" login zai/);
 });
 
 // ---- check 20 with the shipped config/models.json ----
