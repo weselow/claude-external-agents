@@ -222,7 +222,7 @@ function identityArgs(cwd, identity, log) {
   return has('user.name') && has('user.email') ? [] : ['-c', `user.name=${identity.name}`, '-c', `user.email=${identity.email}`];
 }
 
-// A round commit is authored by the executor (decision 19); the committer stays the repository identity.
+// A round commit is authored by the executor (decision 18); the committer stays the repository identity.
 // git refuses "<", ">" and line breaks in a name or an email.
 function authorEnv(author) {
   if (!author) return {};
@@ -249,7 +249,7 @@ function headWarnings(worktree, { head, base_sha, heads = [], branch, log }) {
  * (GIT_INDEX_FILE) gets HEAD and then add -A, so untracked files go in, ignored ones do not, and the
  * worktree's own files stay untouched. Parent is the current HEAD; a HEAD other than the base or heads
  * (earlier round commits), or off the task branch, adds the warning head_moved.
- * commit ({message, author}, a worker round, decision 19): with the worktree on the task branch the snapshot
+ * commit ({message, author}, a worker round, decision 18): with the worktree on the task branch the snapshot
  * is a commit on that branch (reset --mixed: branch and index move, files stay); a tree equal to HEAD's
  * makes no empty commit, the snapshot is HEAD. Without commit (abort), or off the branch, only the ref
  * is written and the worktree index stays untouched. Returns {sha, ref, head, on_branch, warnings}.

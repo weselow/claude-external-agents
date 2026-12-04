@@ -1,5 +1,5 @@
 // agent-task accept — move the task branch to the round snapshot, push it and open a PR on request, remove the
-// worktree (section 4.6, decision 19). Order matters: every check (state, round, snapshot ref, processes in the
+// worktree (section 4.6, decision 18). Order matters: every check (state, round, snapshot ref, processes in the
 // worktree, remote, gh) runs before the branch moves, so a refused accept changes nothing; push and PR come
 // before the worktree goes, so a failed push leaves the task open for a repeated accept; the task becomes
 // accepted last. The runner never merges.

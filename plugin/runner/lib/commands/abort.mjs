@@ -35,7 +35,7 @@ function writeRoundDiffs(ctx, task, round, snap, log) {
     dir: roundDir(ctx.stateRoot(), task.task_id, round.round), log });
 }
 
-// Round commits on the branch (decision 19) are known HEADs, not head_moved.
+// Round commits on the branch (decision 18) are known HEADs, not head_moved.
 function takeSnapshot(ctx, task, log, warnings) {
   if (!fs.existsSync(task.worktree)) {
     warnings.push({ code: 'worktree_missing', message: `${task.worktree} is gone: no aborted snapshot` });

@@ -496,7 +496,7 @@ function finalOutcome(r) {
     usage: o.usage ?? r.live.usage ?? null, context: o.context ?? null };
 }
 
-// Message of the round commit (decision 19): the report summary, then a trailer naming task, round and outcome.
+// Message of the round commit (decision 18): the report summary, then a trailer naming task, round and outcome.
 // A report that does not parse leaves the trailer alone; saveReport warns report_format about it.
 function roundMessage(r, o) {
   let summary = null;
@@ -508,7 +508,7 @@ function roundMessage(r, o) {
 
 /**
  * Snapshot into refs/agent-task/<task_id>/r<N> and the round diffs (git.mjs, section 7). On the task branch the
- * snapshot is a commit there, authored by the executor <agent>/<model> (decision 19). A failure is the
+ * snapshot is a commit there, authored by the executor <agent>/<model> (decision 18). A failure is the
  * warning snapshot_failed, never the end of the round; a snapshot whose diffs failed keeps its sha.
  */
 function takeSnapshot(r, o) {

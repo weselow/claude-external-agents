@@ -1,4 +1,4 @@
-// GitHub CLI for accept --pr (docs/spec.md, section 4.6; decision 19): open a pull request of the task branch.
+// GitHub CLI for accept --pr (docs/spec.md, section 4.6; decision 18): open a pull request of the task branch.
 // The runner never merges: merging is the human's step. gh_command from the config is the program and its leading
 // arguments (tests point it at a fake); every call is an argument array without a shell.
 import { spawnSync } from 'node:child_process';
