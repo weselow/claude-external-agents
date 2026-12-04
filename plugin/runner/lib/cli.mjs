@@ -40,7 +40,7 @@ export const COMMANDS = {
   'models list': { flags: { agent: 'string' } },
   'models probe': { positional: 'model', flags: { agent: 'string' }, required: ['agent'] },
   'models refresh': { flags: { agent: 'string' }, required: ['agent'] },
-  doctor: { flags: { agent: 'string' } },
+  doctor: { flags: { agent: 'string', repo: 'path' } },
   list: { flags: { active: 'bool', all: 'bool', repo: 'path' }, exclusive: [['active', 'all']] },
 };
 
