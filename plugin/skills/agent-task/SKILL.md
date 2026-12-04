@@ -89,6 +89,6 @@ agent-task accept CEA-12 --message "CEA-12: короткое описание"
 agent-task abort CEA-12 --delete-branch
 ```
 
-`worktree_busy` у `accept` или `abort` — рабочую копию держат процессы, оставленные исполнителем: закрой их и повтори. Исполнитель не запускается — `agent-task doctor --agent glm`.
+`worktree_busy` у `accept` или `abort` — рабочую копию держат процессы, оставленные исполнителем: закрой их и повтори. Исполнитель не запускается — `agent-task doctor --agent glm`. `login_required` у `submit` (код 3) — вход исполнителя не действует, задача не создана: передай пользователю команду входа из сообщения.
 
 Коды ошибок и все ключи по командам — для разработчика runner: `${CLAUDE_PLUGIN_ROOT}/docs/spec.md`, раздел 4.

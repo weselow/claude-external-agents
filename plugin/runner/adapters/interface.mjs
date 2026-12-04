@@ -124,7 +124,8 @@ export const ADAPTER_OPTIONS = Object.freeze(['disallow']);
 /**
  * The module itself.
  * @typedef {object} Adapter
- * @property {{disallow: boolean}} supports
+ * @property {{disallow: boolean, login_check?: boolean}} supports  login_check: the runner checks the login with a short
+ *   round (runner/lib/login-check.mjs) in submit and doctor --agent
  * @property {string} reportInstructions  text for {{report_instructions}} in templates/ (section 6)
  * @property {(cfg: AdapterConfig) => CliInfo|Promise<CliInfo>} resolveCli  throws Error with a clear text
  * @property {(cfg: AdapterConfig) => Check[]|Promise<Check[]>} doctor
