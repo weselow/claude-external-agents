@@ -4,6 +4,20 @@
 один навык `agent-task`: поручить задачу стороннему агенту — Codex, GLM, потом
 другим, — дождаться результата, проверить его и вернуть на доработку или принять.
 
+## Установка
+
+```bash
+claude plugin marketplace add weselow/claude-external-agents
+claude plugin install external-agents@claude-external-agents
+
+# обновление
+claude plugin marketplace update claude-external-agents
+claude plugin update external-agents@claude-external-agents
+```
+
+После установки перезапусти Claude Code: навык появится как `external-agents:agent-task`.
+Нужны Node 22+ и установленный CLI исполнителя с выполненным входом: `codex` для Codex, `zcode` для GLM.
+
 Runner, навык и модули Codex и GLM есть; решения — [docs/decisions.md](docs/decisions.md), контракт команд — [docs/spec.md](docs/spec.md), исходный план — [docs/plan.md](docs/plan.md).
 
 ## Как это устроено
