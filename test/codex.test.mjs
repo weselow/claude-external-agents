@@ -500,6 +500,15 @@ test('check 28, codex finish: a sandbox failure line in stderr is failed/sandbox
   assert.equal(plain.status, 'completed', 'a write failure of another file is no sandbox failure');
 });
 
+// CEA-19 R6: the router line starts with a time stamp and the refused command; cut to 300 characters it lost the cause,
+// so the message quotes the line from the marker on.
+test('CEA-19 R6, codex finish: a router line in stderr is quoted from the sandbox marker, its tail kept', t => {
+  const o = finishWith(t, { lines: [ev.thread(), ev.message(reportJson()), ev.completed()], stderr: `${routerLine(LIVE_LOCK)}\n` });
+  assert.equal(o.reason, 'sandbox_setup');
+  assert.ok(o.message.includes(`(${LIVE_LOCK.slice(LIVE_LOCK.indexOf('helper_'))})`), o.message);
+  assert.doesNotMatch(o.message, /codex_core|2026-12-04T|Rejected/);
+});
+
 // CEA-19 R5: a failed apply_patch quotes the lines of the patched file in stderr (zap-13d/r1, the text of codex.exe).
 test('CEA-19 R5, codex finish: stderr quoting the lines of a patched file with the same words is no sandbox failure', t => {
   const quote = '2026-12-04T19:15:06.775913Z ERROR codex_core::tools::router: error=apply_patch verification failed: Failed to find expected lines in '

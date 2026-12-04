@@ -50,6 +50,9 @@ const SANDBOX_COMMAND_LINE = new RegExp(`^(?:${UNIFIED_EXEC}|[\\w -]*sandbox[\\w
 const SANDBOX_STDERR_LINE = new RegExp(
   `^(?:\\S+\\s+ERROR codex_core::tools::router: error=exec_command failed: .*?${UNIFIED_EXEC})?${SANDBOX_MARKER}`);
 const SANDBOX_LINE_MAX = 300;
+// R6: the router line quotes the cause after a time stamp and the refused command, closed by `\")" }`: kept from the marker on.
+const MARKER_AT = new RegExp(SANDBOX_MARKER);
+const ROUTER_TAIL = /\\?"\)"?\s*\}?$/;
 // A failure reason that names the cause is not overwritten by the plainer turn.failed that follows it.
 const STICKY = new Set(['model_unavailable', 'sandbox_setup']);
 const MODEL_HINT = 'The model is not available for this account: choose another with --model (agent-task models list --agent codex), '
@@ -291,10 +294,15 @@ function failure(state, message) {
   return setFailure(state, MODEL_UNAVAILABLE.test(text) ? 'model_unavailable' : 'turn_failed', text);
 }
 
-/** The first line of text that matches the pattern, trimmed and cut to SANDBOX_LINE_MAX; null when none does. */
-function sandboxLine(text, pattern) {
+/**
+ * The first line of text that matches the pattern, trimmed and cut to SANDBOX_LINE_MAX; null when none does.
+ * fromMarker: the line is quoted from the sandbox marker on, without the closing quotes of the router line.
+ */
+function sandboxLine(text, pattern, fromMarker = false) {
   const found = text.split(/\r?\n/).map(l => l.trim()).find(l => pattern.test(l));
-  return found ? found.slice(0, SANDBOX_LINE_MAX) : null;
+  if (!found) return null;
+  const cause = fromMarker ? found.slice(found.search(MARKER_AT)).replace(ROUTER_TAIL, '') : found;
+  return cause.slice(0, SANDBOX_LINE_MAX);
 }
 
 function sandboxMessage(found) {
@@ -311,7 +319,7 @@ function sandboxFailure(item, state) {
 }
 
 function stderrSandbox(stderr_path) {
-  try { return sandboxLine(fs.readFileSync(stderr_path, 'utf8'), SANDBOX_STDERR_LINE); } catch { return null; /* no stderr.log: nothing to find */ }
+  try { return sandboxLine(fs.readFileSync(stderr_path, 'utf8'), SANDBOX_STDERR_LINE, true); } catch { return null; /* no stderr.log: nothing to find */ }
 }
 
 /** @returns {import('./interface.mjs').LineUpdate|null} */
