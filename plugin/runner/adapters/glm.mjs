@@ -32,10 +32,11 @@ const saysLoginFailed = text => LOGIN_FAILED.some(m => text.includes(m));
 // Quoted: the install path may hold spaces, and the hint is meant to be pasted into a shell.
 // The browser login keeps no refresh token and dies with its token (CEA-21); a Coding Plan API key does not expire.
 // PowerShell runs a quoted path only after the call operator "&"; cmd and Git Bash take it as it is (CEA-22).
+// A line per shell: "; " between them read as one command line (CEA-24 R3).
 const ZCLI = `"${fileURLToPath(new URL('../../tools/zcli/zcli.cmd', import.meta.url))}" login-key`;
-const ZCLI_LOGIN = `PowerShell: & ${ZCLI}; cmd or Git Bash: ${ZCLI}`;
-const LOGIN_HINT = `the CLI login is not valid: sign in with a Coding Plan API key — run in a terminal (${ZCLI_LOGIN}) `
-  + 'and paste the key from the "Personal Coding Plan" page of the z.ai account (the input is hidden)';
+const ZCLI_LOGIN = `\n  PowerShell: & ${ZCLI}\n  cmd or Git Bash: ${ZCLI}`;
+const LOGIN_HINT = 'the CLI login is not valid: sign in with a Coding Plan API key and paste the key from the "Personal Coding Plan" page '
+  + `of the z.ai account (the input is hidden); run in a terminal:${ZCLI_LOGIN}`;
 
 /**
  * What the CLI answering with another model means (runner/lib/login-check.mjs): with its Z.ai login dead, ZCode
@@ -179,7 +180,7 @@ function loginCheck(settings, env) {
   const { credentials, secret } = zcodePaths(env, settings);
   const missing = [credentials, secret].filter(f => !isFile(f));
   return missing.length
-    ? { name: 'login', ok: false, detail: `missing ${missing.join(', ')}; sign in once: ${ZCLI_LOGIN}` }
+    ? { name: 'login', ok: false, detail: `missing ${missing.join(', ')}; sign in once, run in a terminal:${ZCLI_LOGIN}` }
     : { name: 'login', ok: true, detail: `${credentials}, ${secret}` };
 }
 

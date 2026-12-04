@@ -22,6 +22,8 @@ const ZCLI_LOGIN = `"${ZCLI}" login-key`;
 // PowerShell runs a quoted path only after the call operator "&" (CEA-22); cmd and Git Bash take it as it is.
 const ZCLI_LOGIN_PS = `PowerShell: & "${ZCLI}" login-key`;
 const ZCLI_LOGIN_CMD = `cmd or Git Bash: "${ZCLI}" login-key`;
+// A line per shell, so each can be copied whole (CEA-24 R3).
+const hasHintLines = text => { const lines = text.split('\n').map(l => l.trim()); return lines.includes(ZCLI_LOGIN_PS) && lines.includes(ZCLI_LOGIN_CMD); };
 const DEFAULTS = readJsonFile(path.join(pluginRoot, 'config', 'config.json'));
 const SHIPPED_MODELS = loadModels(path.join(pluginRoot, 'config', 'models.json'));
 const PROVIDER = 'account:zai-individual-coding-plan';
@@ -174,7 +176,7 @@ test('glm doctor: no login files, no configs, no CLI — failed checks naming th
   assert.equal(c.cli.ok, false);
   assert.equal(c.login.ok, false);
   assert.ok(c.login.detail.includes(z.credentials));
-  assert.ok(c.login.detail.includes(ZCLI_LOGIN_PS) && c.login.detail.includes(ZCLI_LOGIN_CMD), c.login.detail);
+  assert.ok(hasHintLines(c.login.detail), c.login.detail);
   assert.equal(c.personal_config.ok, false);
   assert.equal(c.builtin_config.ok, false);
   const broken = zcodeHome(t, { personal: '{ nope' });
@@ -379,7 +381,7 @@ test('check 27, glm finish: project_token_login_failed in stderr is failed/login
   assert.deepEqual([o.status, o.reason, o.session_id], ['failed', 'login_required', SESSION]);
   assert.ok(o.message.includes(LOGIN_ERROR), 'the CLI text stays: ' + o.message);
   assert.ok(o.message.includes(ZCLI_LOGIN), 'the quoted absolute path of the shipped zcli: ' + o.message);
-  assert.ok(o.message.includes(ZCLI_LOGIN_PS) && o.message.includes(ZCLI_LOGIN_CMD), 'a form for each shell: ' + o.message);
+  assert.ok(hasHintLines(o.message), 'a line for each shell: ' + o.message);
 });
 
 test('check 27, glm finish: the same code in a turn.failed event is login_required, with any exit code', t => {
