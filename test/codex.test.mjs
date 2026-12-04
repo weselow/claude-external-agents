@@ -234,6 +234,35 @@ test('CEA-20, codex doctor --repo: only folders of other rounds in the log — n
   assert.match(check.detail, /\.sandbox/, 'points to the log of the sandbox');
 });
 
+// R5: the main copy holds its work trees (.worktrees/<name>) and their git dirs (.git/worktrees/<name>): those are not its folders.
+test('CEA-20 R5, codex doctor --repo on the main copy: folders of its work trees are left out', WINDOWS, t => {
+  const { main, repo } = worktreeRepo(t);
+  const home = tmpDir(t);
+  const gitdir = path.join(main, '.git', 'worktrees', 'CEA-X');
+  const log = [`write ACE grant failed on ${main}: open ACL target for update`,
+    `deny ACE failed on ${path.join(main, '.git')}: open deny ACL target for update`,
+    `write ACE grant failed on ${repo}: open ACL target for update`,
+    `deny ACE failed on ${gitdir}: open deny ACL target for update`];
+  const check = repoCheck(t, { sandbox: { text: SETUP_FAILED, exit: 1, log } }, main, { CODEX_HOME: home, USERDOMAIN: 'BOX', USERNAME: 'me' });
+  assert.equal(check.ok, false);
+  assert.ok(check.detail.includes(path.join(main, '.git')), check.detail);
+  for (const p of [repo, gitdir]) assert.equal(check.detail.includes(p), false, `${p} is not in ${check.detail}`);
+  assert.ok(check.detail.includes(`icacls "${main}" /grant "BOX\\me:(OI)(CI)(M,WDAC)"`), check.detail);
+});
+
+// R4: a folder inside the repository — git gives the common dir relative to it ("../.git"); the root is still found.
+test('CEA-20 R4, codex doctor --repo on a subfolder: the root of the repository is the folder of its .git', WINDOWS, t => {
+  const { main, repo } = worktreeRepo(t);
+  const sub = path.join(main, 'sub');
+  fs.mkdirSync(sub);
+  const home = tmpDir(t);
+  const log = [`write ACE grant failed on ${sub}: open ACL target for update`];
+  const check = repoCheck(t, { sandbox: { text: SETUP_FAILED, exit: 1, log } }, sub, { CODEX_HOME: home, USERDOMAIN: 'BOX', USERNAME: 'me' });
+  assert.equal(check.ok, false);
+  assert.ok(check.detail.includes(`icacls "${main}" /grant "BOX\\me:(OI)(CI)(M,WDAC)"`), check.detail);
+  assert.equal(check.detail.includes(repo), false);
+});
+
 test('CEA-20, codex doctor --repo: lines written to the log before the probe are not its failure', WINDOWS, t => {
   const repo = tmpDir(t);
   const home = tmpDir(t);

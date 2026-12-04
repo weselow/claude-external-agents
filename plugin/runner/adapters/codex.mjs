@@ -189,19 +189,32 @@ const within = (child, parent) => {
  */
 function repoFolders(repo) {
   const own = path.resolve(repo);
-  const r = spawnSync('git', ['-C', repo, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--absolute-git-dir', '--git-common-dir'],
-    { encoding: 'utf8', windowsHide: true });
-  const [top, gitDir, common] = r.status === 0 ? r.stdout.trim().split(/\r?\n/).map(p => path.resolve(p)) : [];
-  if (!common) return { inside: [own], root: own };
-  return { inside: [own, top, gitDir], root: path.basename(common).toLowerCase() === '.git' ? path.dirname(common) : top };
+  const git = (...args) => spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', windowsHide: true });
+  // R4: no --path-format (git 2.31+; an older git echoes the unknown key and shifts the lines): the common dir may come
+  // relative to repo ("../.git"), so it is resolved from there; any other answer is read as no repository.
+  const r = git('rev-parse', '--show-toplevel', '--absolute-git-dir', '--git-common-dir');
+  const lines = r.status === 0 ? r.stdout.trim().split(/\r?\n/) : [];
+  if (lines.length !== 3 || lines.some(l => !l || l.startsWith('-'))) return { inside: [own], root: own, foreign: [] };
+  const [top, gitDir, common] = lines.map(p => path.resolve(own, p));
+  return { inside: [own, top, gitDir], root: path.basename(common).toLowerCase() === '.git' ? path.dirname(common) : top,
+    foreign: otherWorktrees(git, top, gitDir, common) };
+}
+
+// R5: the main copy holds the work trees of tasks (.worktrees/<name>) and their git dirs (.git/worktrees/<name>):
+// failures there belong to those work trees, not to repo. A work tree that holds repo (the main copy, for a task) is not foreign.
+function otherWorktrees(git, top, gitDir, common) {
+  const r = git('worktree', 'list', '--porcelain');
+  const tops = r.status === 0 ? r.stdout.split(/\r?\n/).filter(l => l.startsWith('worktree ')).map(l => path.resolve(l.slice(9))) : [];
+  const gitDirs = path.join(common, 'worktrees');
+  return [...tops.filter(p => !within(top, p)), ...(within(gitDir, gitDirs) ? [] : [gitDirs])];
 }
 
 // R1: a round running beside the probe writes its own "ACE failed on" lines to the same log, and the lines carry no process
 // id: only folders of this repository are its failure. R2: the user lacks only WRITE_DAC ("Authenticated Users" give M),
 // so the grant is (M,WDAC) on the repository root — never on a drive root or on a folder the log could not settle.
 function repoHint(folders, env, logDir, repo) {
-  const { inside, root } = repoFolders(repo);
-  const ours = folders.filter(f => inside.some(d => within(f, d)));
+  const { inside, root, foreign } = repoFolders(repo);
+  const ours = folders.filter(f => inside.some(d => within(f, d)) && !foreign.some(d => within(f, d)));
   if (!ours.length) return `see the newest sandbox*.log in ${logDir} for "ACE failed on" lines of ${repo}`;
   const target = ours.every(f => within(f, root)) && path.parse(root).root !== root ? root : '<root of the repository>';
   const user = `${envValue(env, 'USERDOMAIN') ?? '%USERDOMAIN%'}\\${envValue(env, 'USERNAME') ?? '%USERNAME%'}`;
