@@ -6,7 +6,7 @@ import { EXIT_WAIT_NOT_COMPLETED, exitWith, RunnerError } from '../errors.mjs';
 import { roundDir } from '../journal.mjs';
 import { TERMINAL_STATUSES } from '../store.mjs';
 import { reconcile } from '../worker.mjs';
-import { nextAction, openTask, pickRound, taskInfo } from './status.mjs';
+import { nextAction, openTask, pickRound, roundWarnings, taskInfo } from './status.mjs';
 
 const POLL_MS = 2_000;
 // Tests shorten the poll with AGENT_TASK_TEST_POLL_MS (section 13); without it, 2 s (section 4.2).
@@ -92,7 +92,7 @@ export function resultBody(ctx, task, row, { includePatch = false } = {}) {
     usage: usageInfo(res),
     warnings: res?.warnings ?? [],
     paths: res?.paths ?? defaultPaths(dir),
-    next_action: nextAction(task, rounds.at(-1), ctx.env),
+    next_action: nextAction(task, rounds.at(-1), ctx.env, roundWarnings(ctx, task.task_id, rounds.at(-1))),
   };
 }
 

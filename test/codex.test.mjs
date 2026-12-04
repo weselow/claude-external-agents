@@ -317,14 +317,31 @@ test('check 26, codex finish: model_unavailable whatever the exit code; any othe
 const lockFailed = (item = {}) => ({ print: { type: 'item.completed', item: { id: 'item_1', type: 'command_execution', command: 'pwsh -c ls', exit_code: -1,
   aggregated_output: 'helper_sandbox_lock_failed: SetNamedSecurityInfoW failed: 5', status: 'failed', ...item } } });
 
-test('check 28, codex parseLine: helper_sandbox_lock_failed in the output of a command is the warning sandbox_broken, once', () => {
+// CEA-19: the lines by which the sandbox of the CLI says it cannot start or write (live run of docs-rentgen 2026-12-04).
+const SANDBOX_LINES = ['helper_sandbox_lock_failed: SetNamedSecurityInfoW failed: 5', 'setup refresh had errors',
+  'helper_unknown_error', 'Failed to write file C:\\w\\a.txt'];
+
+test('check 28, codex parseLine: each sandbox failure line in the output of a command fails the round as sandbox_setup, with the doctor hint', () => {
+  for (const text of SANDBOX_LINES) {
+    const state = {};
+    const first = codex.parseLine(line(lockFailed({ aggregated_output: text })), state);
+    assert.deepEqual([first.outcome.status, first.outcome.reason], ['failed', 'sandbox_setup'], text);
+    assert.ok(first.outcome.message.includes(text), text);
+    assert.match(first.outcome.message, /doctor --agent codex/);
+    codex.parseLine(line(ev.failed('turn ended')), state);
+    assert.equal(state.failure_reason, 'sandbox_setup', 'a plainer error after it does not overwrite it');
+  }
   const state = {};
-  const first = codex.parseLine(line(lockFailed()), state);
-  assert.equal(first.warnings.length, 1);
-  assert.equal(first.warnings[0].code, 'sandbox_broken');
-  assert.match(first.warnings[0].message, /\.sandbox-bin/);
-  assert.match(first.warnings[0].message, /doctor --agent codex/);
-  assert.equal(codex.parseLine(line(lockFailed()), state), null, 'a second failing command adds nothing');
+  codex.parseLine(line(lockFailed()), state);
+  assert.match(codex.parseLine(line(lockFailed()), state)?.outcome?.message ?? '', /\.sandbox-bin/, 'the lock failure keeps the hint about the directory');
+});
+
+test('check 28, codex finish: a sandbox failure line in stderr is failed/sandbox_setup even at exit 0', t => {
+  for (const text of SANDBOX_LINES) {
+    const o = finishWith(t, { lines: [ev.thread(), ev.message(reportJson()), ev.completed()], stderr: `codex: ${text}\n` });
+    assert.deepEqual([o.status, o.reason], ['failed', 'sandbox_setup'], text);
+    assert.match(o.message, /doctor --agent codex/);
+  }
 });
 
 test('check 28, codex parseLine: the same words in a command line or in the model\'s own text are no warning', () => {
@@ -489,13 +506,14 @@ test('check 26 through the worker: an unavailable model ends the round as failed
   assert.equal(s.store.getRound('CEA-C', 1).reason, 'model_unavailable');
 });
 
-test('check 28 through the worker: a broken sandbox is a warning of the round, the round itself is judged by the CLI', t => {
+test('check 28 through the worker: a broken sandbox fails the round as sandbox_setup, though the CLI completed the turn', t => {
   const s = setup(t, { statement: 'x' });
   s.scenario([ev.thread(), lockFailed(), ev.message(reportJson(REPORT)), { last_message: reportJson() }, ev.completed()]);
   s.worker(s.open());
   const res = s.result(1);
-  assert.equal(res.status, 'completed');
-  assert.deepEqual(res.warnings.filter(w => w.code === 'sandbox_broken').map(w => w.code), ['sandbox_broken']);
+  assert.deepEqual([res.status, res.reason], ['failed', 'sandbox_setup']);
+  assert.match(res.message, /doctor --agent codex/);
+  assert.equal(s.store.getRound('CEA-C', 1).reason, 'sandbox_setup');
 });
 
 // ---- check 20 with the shipped config/models.json ----

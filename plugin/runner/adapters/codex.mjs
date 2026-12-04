@@ -29,6 +29,12 @@ const SANDBOX_HINT = 'the directory ~/.codex/.sandbox-bin belongs to Administrat
   + 'rename it (say to .sandbox-bin.admin-owned-backup) and let the CLI create its own';
 // The model of the config is not in the catalog of the account (model_not_found, model_not_in_accessible_catalog).
 const MODEL_UNAVAILABLE = /model_not_found|model_not_in_accessible_catalog/;
+// CEA-19: lines by which the sandbox of the CLI says commands of the model cannot start or write (live runs 2026-12-04);
+// in the output of a command or in stderr they fail the round: its work could not happen.
+const SANDBOX_FAILURES = Object.freeze(['helper_sandbox_lock_failed', 'setup refresh had errors', 'helper_unknown_error', 'Failed to write file']);
+const SANDBOX_LINE_MAX = 300;
+// A failure reason that names the cause is not overwritten by the plainer turn.failed that follows it.
+const STICKY = new Set(['model_unavailable', 'sandbox_setup']);
 const MODEL_HINT = 'The model is not available for this account: choose another with --model (agent-task models list --agent codex), '
   + 'or change "default" in config/models.json';
 
@@ -176,24 +182,40 @@ function usageOf(u) {
 
 const failureText = state => (state.failure_reason === 'model_unavailable' ? `${state.failure}\n${MODEL_HINT}` : state.failure);
 
-function failure(state, message) {
-  const text = typeof message === 'string' && message ? message : 'codex reported an error without a message';
-  const unavailable = MODEL_UNAVAILABLE.test(text);
-  // An error event and the turn.failed after it come in a row: the one that names the model is not overwritten by a plainer one.
-  if (unavailable || state.failure_reason !== 'model_unavailable') {
+function setFailure(state, reason, text) {
+  // An error event and the turn.failed after it come in a row: the first that names the cause stays.
+  if (!STICKY.has(state.failure_reason)) {
     state.failure = text;
-    state.failure_reason = unavailable ? 'model_unavailable' : 'turn_failed';
+    state.failure_reason = reason;
   }
   return { outcome: { status: 'failed', reason: state.failure_reason, message: failureText(state) } };
 }
 
-// Output of a command of the model (not its command line) that says the sandbox cannot start commands; once per round.
-function sandboxWarning(item, state) {
+function failure(state, message) {
+  const text = typeof message === 'string' && message ? message : 'codex reported an error without a message';
+  return setFailure(state, MODEL_UNAVAILABLE.test(text) ? 'model_unavailable' : 'turn_failed', text);
+}
+
+/** The first line of text that says the sandbox failed, cut to SANDBOX_LINE_MAX; null when none does. */
+function sandboxLine(text) {
+  const found = text.split(/\r?\n/).find(l => SANDBOX_FAILURES.some(s => l.includes(s)));
+  return found ? found.trim().slice(0, SANDBOX_LINE_MAX) : null;
+}
+
+function sandboxMessage(found) {
+  const hint = found.includes('helper_sandbox_lock_failed') ? SANDBOX_HINT : 'commands of the model cannot start or write files';
+  return `the sandbox of the CLI failed (${found}): ${hint}; check with: agent-task doctor --agent codex`;
+}
+
+// Output of a command of the model (not its command line) that says the sandbox failed: the round is failed/sandbox_setup.
+function sandboxFailure(item, state) {
   const output = Object.entries(item).filter(([key, value]) => key !== 'command' && typeof value === 'string').map(([, value]) => value).join('\n');
-  if (state.sandbox_warned || !output.includes('helper_sandbox_lock_failed')) return null;
-  state.sandbox_warned = true;
-  return { warnings: [{ code: 'sandbox_broken',
-    message: `commands of the model cannot start (helper_sandbox_lock_failed): ${SANDBOX_HINT}; check with: agent-task doctor --agent codex` }] };
+  const found = sandboxLine(output);
+  return found ? setFailure(state, 'sandbox_setup', sandboxMessage(found)) : null;
+}
+
+function stderrSandbox(stderr_path) {
+  try { return sandboxLine(fs.readFileSync(stderr_path, 'utf8')); } catch { return null; /* no stderr.log: nothing to find */ }
 }
 
 /** @returns {import('./interface.mjs').LineUpdate|null} */
@@ -210,7 +232,7 @@ export function parseLine(line, state) {
       state.usage = usageOf(ev.usage) ?? state.usage ?? null;
       return state.usage ? { usage: state.usage } : {};
     case 'item.completed':
-      if (ev.item?.type === 'command_execution') return sandboxWarning(ev.item, state);
+      if (ev.item?.type === 'command_execution') return sandboxFailure(ev.item, state);
       if (ev.item?.type !== 'agent_message' || typeof ev.item.text !== 'string') return null;
       state.final_text = ev.item.text;
       return { final_text: ev.item.text };
@@ -235,7 +257,8 @@ function exitText(exit_code, signal, stderr_path) {
 
 /**
  * Preliminary table of appendix А: exit 0 and turn.completed — completed; turn.failed or an error event —
- * turn_failed (model_unavailable when it names model_not_found or model_not_in_accessible_catalog); another exit or a signal — cli_error (exit codes of a signal stop are unknown, so never
+ * turn_failed (model_unavailable when it names model_not_found or model_not_in_accessible_catalog); a sandbox failure line in the
+ * output of a command or in stderr — sandbox_setup, whatever the exit; another exit or a signal — cli_error (exit codes of a signal stop are unknown, so never
  * terminated); exit 0 without turn.completed — no_result.
  * @param {import('./interface.mjs').FinishContext} ctx @returns {import('./interface.mjs').Outcome}
  */
@@ -243,6 +266,8 @@ export function finish({ exit_code, signal, state, stderr_path, round_dir }) {
   const base = { report_text: lastMessage(round_dir) ?? state.final_text ?? null, session_id: state.session_id ?? null,
     usage: state.usage ?? null, context: null };
   if (state.failure) return { ...base, status: 'failed', reason: state.failure_reason, message: failureText(state) };
+  const sandbox = stderrSandbox(stderr_path);
+  if (sandbox) return { ...base, status: 'failed', reason: 'sandbox_setup', message: sandboxMessage(sandbox) };
   if (signal || exit_code !== 0) return { ...base, status: 'failed', reason: 'cli_error', message: exitText(exit_code, signal, stderr_path) };
   if (!state.turn_completed) return { ...base, status: 'failed', reason: 'no_result', message: null };
   return { ...base, status: 'completed', reason: null, message: null };

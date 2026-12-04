@@ -63,7 +63,7 @@ agent-task status CEA-12
 agent-task result CEA-12
 ```
 
-`next_action` в ответе: `wait` — раунд идёт; `review` — раунд кончился штатно, проверяй; `revise_or_abort` — кончился сбоем (`round.status` и `round.reason` скажут каким); `abort` — подготовка задачи прервалась; `none` — задача закрыта.
+`next_action` в ответе: `wait` — раунд идёт; `review` — раунд кончился штатно, проверяй; `revise_or_abort` — кончился сбоем (`round.status` и `round.reason` скажут каким) или без работы (`warnings`: `executor_blocked` — исполнитель сдался, `no_changes` — файлы не менялись); `abort` — подготовка задачи прервалась; `none` — задача закрыта.
 
 В `result`: `report.json` — отчёт исполнителя (`status`, `summary`, `changes`, `checks`, `assumptions`, `open_questions`); `diff.stat` и `diff.files`; `checks.verify` — итог твоих проверок; `warnings`. Полный patch — файл `diff.full_patch_path` или ключ `--include patch`. `--round <N>` у `status` и `result` — не последний раунд, а N-й. `"status": "completed"` значит лишь, что раунд кончился; сделана ли работа, решаешь ты по diff и проверкам, а не по словам отчёта.
 

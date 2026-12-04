@@ -558,6 +558,17 @@ function addWarnings(r, o) {
   }
 }
 
+/** CEA-19: a completed round whose executor gave up, or that changed no file, is no work to review (nextAction). */
+function workWarnings(r, o, snap, report) {
+  if (o.status !== 'completed') return;
+  if (report.json?.status === 'blocked') {
+    r.warnings.push({ code: 'executor_blocked', message: `the executor reported blocked: ${report.json.summary ?? ''}`.trim() });
+  }
+  let size = null;
+  try { size = snap.diff ? fs.statSync(snap.diff.round_patch_path).size : null; } catch { /* no round patch: diff failed, snapshot_failed says so */ }
+  if (size === 0) r.warnings.push({ code: 'no_changes', message: `round ${r.round.round} changed no file in the worktree` });
+}
+
 /**
  * Snapshot and diff at any outcome, then verify, report files, result.json (atomic) and, in one
  * transaction, the final status with its event (section 5, steps 9-10). Returns the final status.
@@ -581,6 +592,7 @@ async function conclude(r, { verify }) {
     Object.assign(o, { status: closed.status, reason: closed.reason });
     snap.sha = closed.snapshot_sha ?? snap.sha;
   }
+  workWarnings(r, o, snap, report);
   const res = buildResult(r, o, snap, report);
   writeAtomic(res.paths.result, JSON.stringify(res, null, 2) + '\n');
   return finishFromResult(r.ctx, r.store, r.task, res, r.log);
