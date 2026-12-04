@@ -176,3 +176,19 @@ test('zcli login: a URL that comes in two chunks is opened whole', t => {
   }
 });
 
+// CEA-24 R1: only https URLs of Z.ai and BigModel are opened; another one is shown and left to the user.
+test('zcli login: opens https URLs of z.ai and bigmodel.cn only; another URL is shown, not opened', t => {
+  for (const url of ['https://open.bigmodel.cn/cli-auth?a=1&b=2', 'https://z.ai/auth?x=1']) {
+    const h = withOpener(t, home(t), { login_url: url });
+    assert.equal(zcli(h, ['login', 'zai']).status, 0);
+    assert.deepEqual(records(h.opened), [[url]], url);
+  }
+  for (const url of ['http://chat.z.ai/cli-auth?a=1', 'https://evil.example/cli-auth?a=1', 'https://chat.z.ai.evil.example/x', 'https://notz.ai/x']) {
+    const h = withOpener(t, home(t), { login_url: url });
+    const r = zcli(h, ['login', 'zai']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(fs.existsSync(h.opened), false, url);
+    assert.ok(r.stdout.includes(url), r.stdout);
+    assert.match(r.stderr, /not opening/, url);
+  }
+});

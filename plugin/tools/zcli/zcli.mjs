@@ -84,11 +84,24 @@ function watchForUrl(from, to, onUrl) {
   });
 }
 
+// Only the sign-in pages of Z.ai and BigModel are opened (CEA-24 R1): the URL comes from the CLI output, and the opener
+// would start whatever it names. Another URL is shown and left to the user.
+const LOGIN_HOSTS = ['z.ai', 'bigmodel.cn'];
+function isLoginUrl(text) {
+  let url;
+  try { url = new URL(text); } catch { return false; }
+  return url.protocol === 'https:' && LOGIN_HOSTS.some(h => url.hostname === h || url.hostname.endsWith('.' + h));
+}
+
 function runLoginOpeningUrl(cmdArgs) {
   return new Promise(resolve => {
     const child = spawn(process.execPath, [zcode, ...cmdArgs, '--no-browser'], { env, stdio: ['inherit', 'pipe', 'pipe'] });
     let opening = null;
-    const onUrl = url => { opening ??= openUrl(url); };
+    const onUrl = url => {
+      if (opening) return;
+      if (isLoginUrl(url)) opening = openUrl(url);
+      else { opening = Promise.resolve(); console.error(`zcli: not opening ${url}: not an https page of ${LOGIN_HOSTS.join(' or ')} — open it by hand if you trust it`); }
+    };
     watchForUrl(child.stdout, process.stdout, onUrl);
     watchForUrl(child.stderr, process.stderr, onUrl);
     child.on('error', e => { console.error('zcli: ' + e.message); resolve(1); });
