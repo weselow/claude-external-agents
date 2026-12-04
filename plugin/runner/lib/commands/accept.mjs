@@ -1,13 +1,14 @@
 // agent-task accept — move the task branch to the round snapshot, push it and open a PR on request, remove the
 // worktree (section 4.6, decision 18). Order matters: every check (state, round, snapshot ref, processes in the
-// worktree, remote, gh) runs before the branch moves, so a refused accept changes nothing; push and PR come
-// before the worktree goes, so a failed push leaves the task open for a repeated accept; the task becomes
+// worktree, remote, gh, a push that would not fast-forward) runs before the branch moves, so a refused accept
+// changes nothing; the push comes before the move, so a refused push leaves the branch where it was; the PR
+// comes before the worktree goes, so a failed gh leaves the task open for a repeated accept; the task becomes
 // accepted last. The runner never merges.
 import fs from 'node:fs';
 import path from 'node:path';
 import { RunnerError } from '../errors.mjs';
-import { assertRemote, assertWorktreeFree, baseBranch, messageCommit, moveBranch, pushBranch, refSha, removeWorktree, repoLock,
-  restoreBusyCheck, sameTree, snapshotRef } from '../git.mjs';
+import { assertRemote, assertWorktreeFree, baseBranch, fastForwards, messageCommit, moveBranch, priorSquash, pushBranch, refSha,
+  removeWorktree, repoLock, restoreBusyCheck, sameMessage, sameTree, setUpstream, snapshotRef } from '../git.mjs';
 import { assertGh, openPr } from '../github.mjs';
 import { journal, roundDir, taskDir } from '../journal.mjs';
 import { TERMINAL_STATUSES } from '../store.mjs';
@@ -42,12 +43,13 @@ function checkedSnapshot(task, round, log) {
   return { ref, sha: at };
 }
 
-// A round that changed nothing has the base as its snapshot: --message would make an empty commit and
-// --pr a PR with no commits (gh refuses it after the push). Refused before anything moves.
+// A round that changed nothing has the base as its snapshot: --message would make an empty commit, --pr a PR
+// with no commits (gh refuses it after the push), --push a branch on origin equal to the base. Refused before
+// anything moves.
 function assertChanges(task, round, sha, opts, log) {
-  if (opts.message === undefined && !opts.pr) return;
+  if (opts.message === undefined && !opts.pr && !opts.push) return;
   if (!sameTree(task.repo, sha, task.base_sha, { log })) return;
-  throw new RunnerError('bad_args', `round ${round.round} of ${task.task_id} has no changes against the base: nothing to commit or to open a PR for; accept without --message and --pr, revise or abort; nothing was changed`);
+  throw new RunnerError('bad_args', `round ${round.round} of ${task.task_id} has no changes against the base: nothing to commit, push or open a PR for; accept without --message, --push and --pr, revise or abort; nothing was changed`);
 }
 
 const REMOTE = 'origin';
@@ -69,8 +71,28 @@ function prBody(ctx, task, round) {
   return summary ? `${summary}\n\n---\n${trailer}\n` : `${trailer}\n`;
 }
 
-function publish(ctx, { task, round, opts, log }) {
-  pushBranch({ repo: task.repo, remote: REMOTE, branch: task.branch, log });
+// The commit for the branch. An earlier accept of this round that stopped on push or gh left its squash commit
+// on origin or on the branch: a repeat without --message or with the same one takes it, so the push goes
+// through; another --message for a pushed squash commit is refused (the runner does not rewrite what it pushed).
+function pickCommit(ctx, { task, round, snap, opts, log }) {
+  const prior = priorSquash(task.repo, { snapshot_sha: snap.sha, parent: task.base_sha, branch: task.branch, remote: REMOTE, log });
+  if (prior && (opts.message === undefined || sameMessage(prior, opts.message))) return prior.sha;
+  if (opts.message === undefined) return snap.sha;
+  if (prior?.pushed) {
+    throw new RunnerError('bad_args', `round ${round.round} of ${task.task_id} is already pushed to ${REMOTE}/${task.branch} as ${prior.sha} with another message ("${prior.text.split('\n')[0]}"): repeat accept with the same --message or without it; nothing was changed`);
+  }
+  return messageCommit({ cwd: task.repo, snapshot_sha: snap.sha, parent: task.base_sha, message: opts.message, identity: ctx.config().git_identity, log });
+}
+
+// A push without force goes through only if the commit continues what origin has of the branch: checked before
+// anything moves (an accept with --message after the round commit itself was pushed, say).
+function assertFastForward(task, commit, log) {
+  const ff = fastForwards({ repo: task.repo, remote: REMOTE, branch: task.branch, commit, log });
+  if (ff.ok) return;
+  throw new RunnerError('bad_args', `${REMOTE}/${task.branch} is at ${ff.pushed}, which ${commit} does not continue: a push without force would be refused; accept as it was pushed before (the same --message, or no --message if the round commit itself was pushed); nothing was changed`);
+}
+
+function openTaskPr(ctx, { task, round, opts, log }) {
   if (!opts.pr) return { pushed: true, pr_url: null };
   const title = (opts.message ?? task.title ?? `agent-task ${task.task_id}`).split('\n')[0];
   const pr = openPr({ command: ctx.config().gh_command, cwd: task.repo, branch: task.branch,
@@ -93,11 +115,13 @@ export async function run(opts, ctx) {
   const remove = exists && task.options.worktree_owner !== 'caller' && !opts.keep_worktree;
   if (remove) assertWorktreeFree(task.worktree);
   const push = checkPublish(ctx, task, opts, log);
-  const commit = opts.message === undefined ? snap.sha
-    : messageCommit({ cwd: task.repo, snapshot_sha: snap.sha, parent: task.base_sha, message: opts.message, branch: task.branch, identity: ctx.config().git_identity, log });
+  const commit = pickCommit(ctx, { task, round, snap, opts, log });
+  if (push) assertFastForward(task, commit, log);
+  if (push) pushBranch({ repo: task.repo, remote: REMOTE, branch: task.branch, commit, log }); // before the move: a refused push moves nothing
   const lock = repoLock(store, task.repo);
   const moved = moveBranch({ repo: task.repo, worktree: task.worktree, branch: task.branch, commit, lock, log });
-  const published = push ? publish(ctx, { task, round, opts, log }) : { pushed: false, pr_url: null };
+  if (push) setUpstream({ repo: task.repo, remote: REMOTE, branch: task.branch, log });
+  const published = push ? openTaskPr(ctx, { task, round, opts, log }) : { pushed: false, pr_url: null };
   if (remove) removeWorktree({ repo: task.repo, worktree: task.worktree, ref: snap.ref, snapshot_sha: snap.sha, lock, log });
   store.closeTask(task.task_id, 'accepted');
   log({ event: 'accepted', commit, method: moved.method, worktree_removed: remove, ...published });

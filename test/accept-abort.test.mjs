@@ -486,11 +486,73 @@ test('CEA-23 R1: accept --message --pr repeated after a gh failure reuses the pu
   assert.equal(readStore(s, st => st.getTask(ID).state), 'accepted');
 });
 
-test('CEA-23 R2: accept --message or --pr of a round without changes is bad_args and changes nothing', t => {
+// accept --pr --message M whose gh pr create fails: the squash commit is on origin and on the branch.
+function failedPr(t) {
+  const s = setupTask(t, { commit: true });
+  const bare = addOrigin(s);
+  const record = useGh(s);
+  const r = cliEnv(s, { FAKE_GH_RECORD: record, FAKE_GH_FAIL_CREATE: '1' }, 'accept', ID, '--pr', '--message', 'CEA-99: итог');
+  assert.equal(r.code, 1, r.stdout);
+  assert.match(r.json.error.message, /repeat accept --pr/);
+  waitSec(); // a new commit-tree a second later would get another SHA
+  return { s, bare, record, pushed: git(bare, 'rev-parse', 'refs/heads/' + s.branch) };
+}
+
+test('CEA-23 R4: after a gh failure accept --pr without --message, as the hint says, reuses the pushed commit', t => {
+  const { s, bare, record, pushed } = failedPr(t);
+  const r = cliEnv(s, { FAKE_GH_RECORD: record }, 'accept', ID, '--pr');
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.equal(r.json.commit, pushed);
+  assert.equal(r.json.pr_url, 'https://github.example/o/r/pull/7');
+  assert.equal(git(bare, 'rev-parse', 'refs/heads/' + s.branch), pushed);
+  assert.equal(branchSha(s), pushed);
+  assert.equal(readStore(s, st => st.getTask(ID).state), 'accepted');
+});
+
+test('CEA-23 R4: after a gh failure another --message is bad_args and moves nothing; the same one still finishes', t => {
+  const { s, bare, record, pushed } = failedPr(t);
+  const r = cliEnv(s, { FAKE_GH_RECORD: record }, 'accept', ID, '--pr', '--message', 'CEA-99: другое');
+  assert.equal(r.code, 2, r.stdout + r.stderr);
+  assert.equal(r.json.error.code, 'bad_args');
+  assert.match(r.json.error.message, /same --message/);
+  assert.equal(branchSha(s), pushed, 'local branch not moved');
+  assert.equal(git(bare, 'rev-parse', 'refs/heads/' + s.branch), pushed, 'origin not touched');
+  assert.equal(readStore(s, st => st.getTask(ID).state), 'open');
+  const again = cliEnv(s, { FAKE_GH_RECORD: record }, 'accept', ID, '--pr', '--message', 'CEA-99: итог');
+  assert.equal(again.code, 0, again.stdout + again.stderr);
+  assert.equal(again.json.commit, pushed);
+});
+
+test('CEA-23 R4: the round commit pushed, then accept --push --message is bad_args: the push would not fast-forward', t => {
+  const s = setupTask(t, { commit: true });
+  const bare = addOrigin(s);
+  const record = useGh(s);
+  const r1 = cliEnv(s, { FAKE_GH_RECORD: record, FAKE_GH_FAIL_CREATE: '1' }, 'accept', ID, '--pr');
+  assert.equal(r1.code, 1, r1.stdout);
+  const r = cli(s, 'accept', ID, '--push', '--message', 'CEA-99: итог');
+  assert.equal(r.code, 2, r.stdout + r.stderr);
+  assert.equal(r.json.error.code, 'bad_args');
+  assert.equal(branchSha(s), s.snap.sha);
+  assert.equal(git(bare, 'rev-parse', 'refs/heads/' + s.branch), s.snap.sha);
+});
+
+test('CEA-23 R4: a refused push leaves the local branch where it was', t => {
+  const s = setupTask(t, { commit: true });
+  const bare = addOrigin(s);
+  git(s.repo, 'push', '-q', bare, s.snap.sha + ':refs/heads/' + s.branch);
+  git(s.repo, 'update-ref', '-d', 'refs/remotes/origin/' + s.branch); // a stale origin/<branch>: only git push sees the conflict
+  const r = cli(s, 'accept', ID, '--push', '--message', 'CEA-99: итог');
+  assert.equal(r.code, 1, r.stdout + r.stderr);
+  assert.equal(r.json.error.code, 'internal');
+  assert.equal(branchSha(s), s.snap.sha, 'branch not moved to the squash commit');
+  assert.equal(readStore(s, st => st.getTask(ID).state), 'open');
+});
+
+test('CEA-23 R2, R5: accept --message, --pr or --push of a round without changes is bad_args and changes nothing', t => {
   const s = setupTask(t, { commit: true, empty: true });
   const bare = addOrigin(s);
   useGh(s);
-  for (const args of [['--message', 'CEA-99: итог'], ['--pr']]) {
+  for (const args of [['--message', 'CEA-99: итог'], ['--pr'], ['--push']]) {
     const r = cli(s, 'accept', ID, ...args);
     assert.equal(r.code, 2, args.join(' ') + ': ' + r.stdout);
     assert.equal(r.json.error.code, 'bad_args');

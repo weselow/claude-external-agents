@@ -30,7 +30,7 @@ function ghOut(command, args, o) {
   const r = runGh(command, args, o);
   if (r.error || r.status !== 0) {
     const why = r.error ? r.error.message : (r.stderr || '').trim().slice(-500);
-    throw new RunnerError('internal', `gh ${args.slice(0, 2).join(' ')} failed (exit ${r.status}): ${why}; the branch is pushed, repeat accept --pr`);
+    throw new RunnerError('internal', `gh ${args.slice(0, 2).join(' ')} failed (exit ${r.status}): ${why}; the branch is pushed; repeat accept --pr, with the same --message or without it`);
   }
   return r.stdout.trim();
 }

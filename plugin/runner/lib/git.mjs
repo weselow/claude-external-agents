@@ -326,31 +326,51 @@ export function resetWorktree({ worktree, base_sha, log }) {
 export const sameTree = (cwd, a, b, { log } = {}) =>
   out(cwd, ['rev-parse', `${a}^{tree}`], { log }) === out(cwd, ['rev-parse', `${b}^{tree}`], { log });
 
-// The squash commit an earlier accept already put on the branch (it stopped after that, on push or gh):
-// same tree, the base as the only parent, same message and author. A new commit-tree would get another
-// time and SHA, and a push without force would be refused.
-function madeBefore(cwd, { branch, tree, parent, text, author, log }) {
-  const tip = branch && refSha(cwd, `refs/heads/${branch}`, { log });
-  if (!tip) return null;
-  const raw = run(cwd, ['cat-file', 'commit', tip], { log }).stdout; // untrimmed: the message ends with a line break
-  const cut = raw.indexOf('\n\n');
-  const head = raw.slice(0, cut).split('\n');
-  const same = head.includes(`tree ${tree}`) && head.filter(l => l.startsWith('parent ')).join() === `parent ${parent}`
-    && head.some(l => l.startsWith(`author ${author} `)) && raw.slice(cut + 2) === text;
-  return same ? tip : null;
+const withNewline = text => (text.endsWith('\n') ? text : text + '\n');
+
+/** The tree and the author (`name <email>`) of a commit. */
+function treeAndAuthor(cwd, sha, log) {
+  const [tree, name, email] = out(cwd, ['show', '--no-patch', '--format=%T%x00%an%x00%ae', sha], { log }).split('\0');
+  return { tree, name, email };
 }
 
 /**
- * accept --message (section 4.6): one commit with the snapshot tree on parent (the base), so the round
- * commits are squashed into it; the author stays the snapshot's (the executor). A branch already on such
- * a commit (a repeated accept) keeps it.
+ * The squash commit of this round an earlier accept made and stopped after (on push or gh): the snapshot
+ * tree, the base as its only parent, the snapshot author; any message. Looked for first at what the remote
+ * got (refs/remotes/<remote>/<branch>, pushed: true), then at the local branch. The round commit itself
+ * does not count. Returns {sha, text, pushed} or null.
  */
-export function messageCommit({ cwd, snapshot_sha, parent, message, branch, identity, log }) {
-  const tree = out(cwd, ['rev-parse', `${snapshot_sha}^{tree}`], { log });
-  const [name, email] = out(cwd, ['show', '--no-patch', '--format=%an%x00%ae', snapshot_sha], { log }).split('\0');
-  const text = message.endsWith('\n') ? message : message + '\n';
-  return madeBefore(cwd, { branch, tree, parent, text, author: `${name} <${email}>`, log })
-    ?? commitTree(cwd, { tree, parent, message, author: { name, email }, identity, log });
+export function priorSquash(cwd, { snapshot_sha, parent, branch, remote, log }) {
+  const { tree, name, email } = treeAndAuthor(cwd, snapshot_sha, log);
+  const pushedTip = refSha(cwd, `refs/remotes/${remote}/${branch}`, { log });
+  for (const tip of [pushedTip, refSha(cwd, `refs/heads/${branch}`, { log })]) {
+    if (!tip || tip === snapshot_sha) continue;
+    const raw = run(cwd, ['cat-file', 'commit', tip], { log }).stdout; // untrimmed: the message ends with a line break
+    const cut = raw.indexOf('\n\n');
+    const head = raw.slice(0, cut).split('\n');
+    if (head.includes(`tree ${tree}`) && head.filter(l => l.startsWith('parent ')).join() === `parent ${parent}`
+      && head.some(l => l.startsWith(`author ${name} <${email}> `))) return { sha: tip, text: raw.slice(cut + 2), pushed: tip === pushedTip };
+  }
+  return null;
+}
+
+/** Whether text, as messageCommit writes it, is the message of a prior squash commit. */
+export const sameMessage = (prior, message) => prior.text === withNewline(message);
+
+/**
+ * accept --message (section 4.6): one commit with the snapshot tree on parent (the base), so the round
+ * commits are squashed into it; the author stays the snapshot's (the executor). Only the object: no ref moves.
+ */
+export function messageCommit({ cwd, snapshot_sha, parent, message, identity, log }) {
+  const { tree, name, email } = treeAndAuthor(cwd, snapshot_sha, log);
+  return commitTree(cwd, { tree, parent, message: withNewline(message), author: { name, email }, identity, log });
+}
+
+/** Whether commit is a descendant of (or is) the remote branch: a push without force goes through. null: no remote branch yet. */
+export function fastForwards({ repo, remote, branch, commit, log }) {
+  const pushed = refSha(repo, `refs/remotes/${remote}/${branch}`, { log });
+  if (!pushed) return { pushed: null, ok: true };
+  return { pushed, ok: run(repo, ['merge-base', '--is-ancestor', pushed, commit], { allow: [0, 1], log }).status === 0 };
 }
 
 /** accept --push: the remote must exist before anything moves; a missing one is bad_args. */
@@ -360,11 +380,19 @@ export function assertRemote({ repo, remote, log }) {
 }
 
 /**
- * git push -u <remote> <branch> (accept --push). No force: a branch the remote has moved on is refused
- * by git and reported with its stderr. GIT_TERMINAL_PROMPT=0: a missing credential fails instead of hanging.
+ * git push <remote> <commit>:refs/heads/<branch> (accept --push): accept pushes the commit before it moves the
+ * local branch, so a refused push leaves the branch where it was. No force: a branch the remote has moved on
+ * is refused by git and reported with its stderr. GIT_TERMINAL_PROMPT=0: a missing credential fails instead
+ * of hanging. The remote-tracking ref follows the push; the upstream is set (setUpstream) after the move.
  */
-export function pushBranch({ repo, remote, branch, log }) {
-  run(repo, ['push', '-q', '-u', remote, `refs/heads/${branch}:refs/heads/${branch}`], { env: { GIT_TERMINAL_PROMPT: '0' }, log });
+export function pushBranch({ repo, remote, branch, commit = `refs/heads/${branch}`, log }) {
+  run(repo, ['push', '-q', remote, `${commit}:refs/heads/${branch}`], { env: { GIT_TERMINAL_PROMPT: '0' }, log });
+}
+
+/** What push -u would set: the branch tracks <remote>/<branch>. */
+export function setUpstream({ repo, remote, branch, log }) {
+  run(repo, ['config', `branch.${branch}.remote`, remote], { log });
+  run(repo, ['config', `branch.${branch}.merge`, `refs/heads/${branch}`], { log });
 }
 
 /** Branch name on the remote that the base ref stands for (origin/master or master -> master); null for a bare SHA or a tag. */
