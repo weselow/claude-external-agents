@@ -1,5 +1,6 @@
-// The zcli wrapper (plugin/tools/zcli/zcli.mjs) against test/fake-zcode.mjs: the CLI login must not touch the desktop
-// app's ~/.zcode/v2/provider_config.json (the real CLI writes defaultModelSelection there on login, CEA-21).
+// The zcli wrapper (plugin/tools/zcli/zcli.mjs) against test/fake-zcode.mjs and test/fake-zcode-bundle.cjs: the CLI
+// login must not touch the desktop app's ~/.zcode/v2/provider_config.json (the real CLI writes defaultModelSelection
+// there on login, CEA-21); "login-key" reads the key itself and signs in through the API of the ZCode bundle.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -9,56 +10,111 @@ import { cleanEnv, pluginRoot, repoRoot, tmpDir } from './helpers.mjs';
 
 const ZCLI = path.join(pluginRoot, 'tools', 'zcli', 'zcli.mjs');
 const FAKE_ZCODE = path.join(repoRoot, 'test', 'fake-zcode.mjs');
+const FAKE_BUNDLE = path.join(repoRoot, 'test', 'fake-zcode-bundle.cjs');
+const KEY = 'zk-test.0123456789abcdef';
 const APP_CONFIG = JSON.stringify({ version: 3, config: { defaultModelSelection: { providerId: 'deepseek', modelId: 'deepseek-flash' },
   providers: [{ id: 'zai-api', apiKey: 'sk-not-a-real-key' }] } });
 
-function home(t, { secret = null } = {}) {
+function home(t, { secret = null, builtin = true, cli = FAKE_ZCODE } = {}) {
   const dir = tmpDir(t);
   const v2 = path.join(dir, '.zcode', 'v2');
-  const builtin = path.join(v2, 'runtime', 'provider', 'win32', '0.18.3', 'endpoint-b', 'zcode-builtin.json');
-  fs.mkdirSync(path.dirname(builtin), { recursive: true });
-  fs.writeFileSync(builtin, JSON.stringify({ revision: 50, providers: [] }));
+  fs.mkdirSync(v2, { recursive: true });
+  const builtinFile = path.join(v2, 'runtime', 'provider', 'win32', '0.18.3', 'endpoint-b', 'zcode-builtin.json');
+  if (builtin) {
+    fs.mkdirSync(path.dirname(builtinFile), { recursive: true });
+    fs.writeFileSync(builtinFile, JSON.stringify({ revision: 50, providers: [] }));
+  }
   fs.writeFileSync(path.join(v2, 'provider_config.json'), APP_CONFIG);
-  const cli = path.join(dir, '.zcode', 'cli');
-  if (secret !== null) { fs.mkdirSync(cli, { recursive: true }); fs.writeFileSync(path.join(cli, 'credential.secret'), secret); }
+  const cliDir = path.join(dir, '.zcode', 'cli');
+  if (secret !== null) { fs.mkdirSync(cliDir, { recursive: true }); fs.writeFileSync(path.join(cliDir, 'credential.secret'), secret); }
   const scenario = path.join(dir, 'scenario.json');
   const record = path.join(dir, 'login.jsonl');
+  const bundleRecord = path.join(dir, 'bundle.jsonl');
   fs.writeFileSync(scenario, JSON.stringify({ login_record: record }));
-  return { dir, v2, cli, builtin, record, env: { USERPROFILE: dir, HOME: dir, ZCODE_CLI_PATH: FAKE_ZCODE, AGENT_FAKE_SCENARIO: scenario } };
+  return { dir, v2, cli: cliDir, builtin: builtinFile, record, bundleRecord,
+    env: { USERPROFILE: dir, HOME: dir, ZCODE_CLI_PATH: cli, AGENT_FAKE_SCENARIO: scenario, FAKE_BUNDLE_RECORD: bundleRecord } };
 }
 
-const zcli = (h, args) => spawnSync(process.execPath, [ZCLI, ...args], { encoding: 'utf8', env: cleanEnv(h.env), windowsHide: true });
-const records = file => fs.readFileSync(file, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+const zcli = (h, args, input = '') => spawnSync(process.execPath, [ZCLI, ...args], { encoding: 'utf8', env: cleanEnv(h.env), input, windowsHide: true });
+const records = file => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').map(l => JSON.parse(l)) : []);
+const appConfig = h => fs.readFileSync(path.join(h.v2, 'provider_config.json'), 'utf8');
 
-test('zcli login-key: the TUI runs with the CLI store and a temp copy of the config; the app config stays as it was', t => {
-  const h = home(t);
-  const r = zcli(h, ['login-key']);
+test('zcli login-key: the key from stdin goes to configureCodingPlanApiKey of the bundle, with the CLI store and a copy of the config', t => {
+  const h = home(t, { cli: FAKE_BUNDLE });
+  const r = zcli(h, ['login-key'], KEY + '\n');
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(fs.readFileSync(path.join(h.v2, 'provider_config.json'), 'utf8'), APP_CONFIG, 'the app config is untouched');
-  const [rec] = records(h.record);
-  assert.deepEqual(rec.argv, [], 'the TUI: the key is typed there, never passed in the command line');
+  const [rec] = records(h.bundleRecord);
+  assert.deepEqual([rec.apiKey, rec.providerId], [KEY, 'zai']);
   assert.equal(rec.credentials, path.join(h.cli, 'credentials.json'));
   assert.equal(rec.secret, path.join(h.cli, 'credential.secret'));
-  assert.ok(!rec.personal.startsWith(h.v2), rec.personal);
-  assert.equal(fs.existsSync(rec.personal), false, 'the temp copy is removed');
-  assert.match(r.stderr, /\/login zai-coding-plan-api-key/);
+  assert.equal(rec.builtin, h.builtin);
+  assert.ok(rec.personal.startsWith(h.cli + path.sep), 'the copy lives in ~/.zcode/cli, not in the temp dir: ' + rec.personal);
+  assert.equal(fs.existsSync(rec.personal), false, 'the copy is removed');
+  assert.equal(appConfig(h), APP_CONFIG, 'the app config is untouched');
+  assert.ok(!(r.stdout + r.stderr).includes(KEY), 'the key is never printed');
+  assert.match(r.stderr, /GLM-5\.4/);
 });
 
 test('zcli login-key: creates the CLI secret file once (32-4096 bytes), keeps an existing one', t => {
-  const fresh = home(t);
-  assert.equal(zcli(fresh, ['login-key']).status, 0);
+  const fresh = home(t, { cli: FAKE_BUNDLE });
+  assert.equal(zcli(fresh, ['login-key'], KEY).status, 0);
   const made = fs.readFileSync(path.join(fresh.cli, 'credential.secret'), 'utf8');
   assert.ok(Buffer.byteLength(made) >= 32 && Buffer.byteLength(made) <= 4096, String(made.length));
-  const kept = home(t, { secret: 's'.repeat(40) });
-  assert.equal(zcli(kept, ['login-key']).status, 0);
+  const kept = home(t, { secret: 's'.repeat(40), cli: FAKE_BUNDLE });
+  assert.equal(zcli(kept, ['login-key'], KEY).status, 0);
   assert.equal(fs.readFileSync(path.join(kept.cli, 'credential.secret'), 'utf8'), 's'.repeat(40));
-  assert.notEqual(zcli(kept, ['login-key', 'sk-123']).status, 0, 'a key in the command line is refused');
+});
+
+test('zcli login-key: a key in the command line, an empty key and a rejected key are refused', t => {
+  const h = home(t, { cli: FAKE_BUNDLE });
+  const inArgs = zcli(h, ['login-key', KEY]);
+  assert.notEqual(inArgs.status, 0);
+  assert.ok(!inArgs.stderr.includes(KEY), 'not echoed back');
+  assert.notEqual(zcli(h, ['login-key'], '\n').status, 0, 'empty key');
+  assert.deepEqual(records(h.bundleRecord), [], 'nothing reached the bundle');
+  const rejected = zcli(h, ['login-key'], 'rejected\n');
+  assert.equal(rejected.status, 1);
+  assert.match(rejected.stderr, /API key rejected/);
+  assert.equal(appConfig(h), APP_CONFIG);
+});
+
+test('zcli login-key: a ZCode bundle without the known entry points is a clear error with its version; the key is not asked', t => {
+  const other = path.join(tmpDir(t), 'zcode.cjs');
+  fs.writeFileSync(other, fs.readFileSync(FAKE_BUNDLE, 'utf8').replace('Dst();lQc();', 'Dst();lQc();Dst();'));
+  const h = home(t, { cli: other });
+  const r = zcli(h, ['login-key'], KEY);
+  assert.equal(r.status, 2, r.stderr);
+  assert.match(r.stderr, /ZCode 0\.18\.3/);
+  assert.match(r.stderr, /login zai/, 'names the way that still works');
+  assert.deepEqual(records(h.bundleRecord), []);
+});
+
+test('zcli: no built-in provider config (the app never ran) — says to start the ZCode app once', t => {
+  const h = home(t, { builtin: false });
+  const r = zcli(h, ['login', 'zai']);
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /start the ZCode app once/);
+});
+
+test('zcli: the config copy of a zcli that was killed is removed on the next start; a live one is kept', t => {
+  const h = home(t);
+  const dead = spawnSync(process.execPath, ['-e', '0']).pid;
+  const stale = path.join(h.cli, `run-${dead}-abc`);
+  const live = path.join(h.cli, `run-${process.pid}-abc`);
+  for (const d of [stale, live]) { fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, 'provider_config.json'), APP_CONFIG); }
+  const r = zcli(h, ['login', 'zai']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(fs.existsSync(stale), false, 'left by a dead zcli');
+  assert.equal(fs.existsSync(live), true, 'another zcli still runs');
+  const [rec] = records(h.record);
+  assert.ok(rec.personal.startsWith(h.cli + path.sep), rec.personal);
+  assert.equal(fs.existsSync(path.dirname(rec.personal)), false, 'its own copy is removed');
 });
 
 test('zcli login zai (browser) does not touch the app config either', t => {
   const h = home(t);
   const r = zcli(h, ['login', 'zai']);
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(fs.readFileSync(path.join(h.v2, 'provider_config.json'), 'utf8'), APP_CONFIG);
+  assert.equal(appConfig(h), APP_CONFIG);
   assert.deepEqual(records(h.record)[0].argv, ['login', 'zai']);
 });

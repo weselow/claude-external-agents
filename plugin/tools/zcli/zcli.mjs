@@ -5,14 +5,17 @@
 //   zcli -m glm-5.4$max -p "…"              explicit reasoning level
 //   zcli -p "…"                             model by default (CLI default, see note below)
 //   zcli models                             list models from models.json
-//   zcli login-key                          sign in with a Coding Plan API key (typed hidden in the TUI)
+//   zcli login-key                          sign in with a Coding Plan API key (typed hidden, or piped to stdin)
 //   zcli login zai                          sign in through the browser
 //
 // Every CLI run gets a temporary copy of the personal provider config: on login the CLI writes its model selection
 // into that file, and without the copy it would be the desktop app's ~/.zcode/v2/provider_config.json.
 // The CLI has no --model flag. A model is selected by pointing the CLI at a temporary copy of the
-// personal provider config with another defaultModelSelection; the copy holds provider API keys,
-// lives in the user's temp dir and is removed after the run. Shared config files are never changed.
+// personal provider config with another defaultModelSelection. The copy holds provider API keys: it lives in
+// ~/.zcode/cli/run-<pid>-* (owner only), is removed on exit and on Ctrl+C, and a copy left by a killed zcli is
+// removed on the next start. Shared config files are never changed.
+// "login-key" does not run the CLI: the installed ZCode has no TUI, so zcli reads the key itself and calls
+// configureCodingPlanApiKey of the ZCode bundle (zcode-api.mjs). The key never goes to the command line.
 // Note: if the requested model is unavailable, the CLI silently runs another model. To be sure,
 // pass --output-format stream-json and check "providerId"/"modelId" in the events.
 import { spawnSync } from 'node:child_process';
@@ -21,6 +24,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { bundleVersion, loadBundleApi } from './zcode-api.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const zcode = process.env.ZCODE_CLI_PATH || path.join(process.env.LOCALAPPDATA, 'Programs', 'ZCode', 'resources', 'glm', 'zcode.cjs');
@@ -36,10 +40,8 @@ for (let i = 0; i < args.length; i++) {
   else rest.push(a);
 }
 if (modelArg === undefined) fail('--model requires a value');
-const LOGIN_KEY_HELP = [
-  'zcli: in the ZCode window type /login zai-coding-plan-api-key and press Enter,',
-  'zcli: paste the key from https://z.ai/manage-apikey/apikey-list (the input is hidden), press Enter, then /exit.',
-].join('\n');
+// Keys of "API Keys" in the z.ai account are for the pay-as-you-go API only (since 2026-10-16), not the plan.
+const LOGIN_KEY_HELP = 'zcli: paste the API key from the "Personal Coding Plan" page of your z.ai account, not from "API Keys"';
 
 const home = os.homedir();
 const cliDir = path.join(home, '.zcode', 'cli');
@@ -79,14 +81,8 @@ function ensureSecret() {
   console.error('zcli: created ' + file);
 }
 
-if (rest[0] === 'login-key') {
-  if (rest.length > 1) fail('usage: zcli login-key — the key is typed in the ZCode window, never in the command line');
-  ensureSecret();
-  console.error(LOGIN_KEY_HELP);
-  rest.length = 0; // no arguments: the TUI
-} else if (rest[0] === 'login') {
-  ensureSecret();
-}
+if (rest[0] === 'login-key' && rest.length > 1) fail('usage: zcli login-key — the key is typed when asked (hidden) or piped to stdin, never in the command line');
+if (rest[0] === 'login') ensureSecret();
 
 const norm = s => String(s).trim().toLowerCase();
 function pickSelection() {
@@ -127,14 +123,42 @@ function newestBuiltin(root) {
 }
 const builtin = newestBuiltin(path.join(v2Dir, 'runtime', 'provider'));
 const personal = path.join(v2Dir, 'provider_config.json');
-if (!builtin) fail('built-in provider config not found under ~/.zcode/v2/runtime/provider');
+if (!builtin) fail('built-in provider config not found under ~/.zcode/v2/runtime/provider — start the ZCode app once, then retry');
 if (selection && !fs.existsSync(personal)) fail('personal provider config not found: ' + personal);
 if (selection) for (const f of [env.ZCODE_CREDENTIALS_FILE, env.ZCODE_CREDENTIAL_SECRET_FILE]) if (!fs.existsSync(f)) fail('missing ' + f + ' — run: zcli login-key');
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'zcli-'));
-try {
-  const copy = path.join(tmp, 'provider_config.json');
-  // No personal config yet (the app never ran): the CLI creates one in the temp dir.
+// ---- the temporary config copy: ~/.zcode/cli/run-<pid>-* ----
+
+let runDir = null;
+const removeRunDir = () => {
+  if (!runDir) return;
+  try { fs.rmSync(runDir, { recursive: true, force: true, maxRetries: 3 }); runDir = null; }
+  catch (e) { console.error(`zcli: could not remove ${runDir} (holds provider keys): ${e.message}`); }
+};
+process.on('exit', removeRunDir);
+// Ctrl+C or a closed window reaches the CLI too; zcli only cleans up. A blocked spawnSync runs this after the CLI ends.
+for (const sig of ['SIGINT', 'SIGBREAK', 'SIGHUP', 'SIGTERM']) process.on(sig, () => process.exit(130));
+
+const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+
+// Copies left by a zcli that was killed (no exit handler ran): the pid in the name is gone.
+function removeStaleRuns() {
+  for (const name of fs.readdirSync(cliDir)) {
+    const pid = Number(/^run-(\d+)-/.exec(name)?.[1]);
+    if (!pid || alive(pid)) continue;
+    try { fs.rmSync(path.join(cliDir, name), { recursive: true, force: true }); }
+    catch (e) { console.error(`zcli: could not remove ${name}: ${e.message}`); }
+  }
+}
+
+/** A copy of the personal config (with the selection, if any) for this run; sets both config variables. */
+function prepareConfigCopy() {
+  fs.mkdirSync(cliDir, { recursive: true, mode: 0o700 });
+  removeStaleRuns();
+  runDir = fs.mkdtempSync(path.join(cliDir, `run-${process.pid}-`));
+  fs.chmodSync(runDir, 0o700);
+  const copy = path.join(runDir, 'provider_config.json');
+  // No personal config yet (the app never ran): the CLI creates one in the run dir.
   if (fs.existsSync(personal)) {
     const cfg = JSON.parse(fs.readFileSync(personal, 'utf8'));
     if (selection) cfg.config.defaultModelSelection = selection;
@@ -143,8 +167,64 @@ try {
   // The CLI uses both paths only when both are set; with one of them it falls back to the app's files.
   env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE = copy;
   env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE = builtin;
-  if (selection) console.error(`zcli: model ${selection.providerId}/${selection.modelId} (reasoning: ${selection.options.reasoningLevel})`);
-  process.exitCode = run(rest);
-} finally {
-  fs.rmSync(tmp, { recursive: true, force: true });
 }
+
+// ---- login-key ----
+
+/** The key: typed with no echo on a terminal, else the first line of stdin. */
+function readKey() {
+  const input = process.stdin;
+  if (!input.isTTY) {
+    return new Promise((resolve, reject) => {
+      let text = '';
+      input.setEncoding('utf8');
+      input.on('data', chunk => { text += chunk; });
+      input.on('end', () => resolve(text.split(/\r?\n/)[0].trim()));
+      input.on('error', reject);
+    });
+  }
+  process.stderr.write('Coding Plan API key (hidden): ');
+  input.setRawMode(true);
+  input.setEncoding('utf8');
+  input.resume();
+  return new Promise((resolve, reject) => {
+    let key = '';
+    const done = err => { input.setRawMode(false); input.pause(); input.off('data', onData); process.stderr.write('\n'); err ? reject(err) : resolve(key.trim()); };
+    const onData = chunk => {
+      for (const ch of chunk) {
+        if (ch === '\r' || ch === '\n') return done();
+        if (ch === '\u0003') return done(new Error('cancelled'));
+        if (ch === '\u007f' || ch === '\b') key = key.slice(0, -1);
+        else if (ch >= ' ') key += ch;
+      }
+    };
+    input.on('data', onData);
+  });
+}
+
+async function loginKey() {
+  // The paths, not the key: the bundle reads some settings from process.env when it loads.
+  for (const k of ['ZCODE_CREDENTIALS_FILE', 'ZCODE_CREDENTIAL_SECRET_FILE']) process.env[k] = env[k];
+  const api = loadBundleApi(zcode);
+  if (!api) fail(`ZCode ${bundleVersion(zcode)} (${zcode}) has no known entry for the key login (checked on 0.18.3); sign in through the browser: zcli login zai`);
+  console.error(LOGIN_KEY_HELP);
+  let key;
+  try { key = await readKey(); } catch (e) { fail(e.message); }
+  if (!key) fail('no key given');
+  ensureSecret();
+  prepareConfigCopy();
+  try {
+    const r = await api.configureCodingPlanApiKey({ apiKey: key, env, providerId: 'zai' });
+    console.error(`zcli: signed in with the Coding Plan key; default model of the CLI: ${r?.model ?? 'unknown'}`);
+    return 0;
+  } catch (e) {
+    console.error('zcli: login failed: ' + (e?.message ?? e));
+    return 1;
+  }
+}
+
+// The bundle may leave timers and handles behind: exit explicitly.
+if (rest[0] === 'login-key') process.exit(await loginKey());
+prepareConfigCopy();
+if (selection) console.error(`zcli: model ${selection.providerId}/${selection.modelId} (reasoning: ${selection.options.reasoningLevel})`);
+process.exitCode = run(rest);
