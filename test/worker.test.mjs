@@ -204,11 +204,13 @@ test('check 21: a report without JSON or not by the schema — report.md kept, r
 test('check 12: timeout stops the whole process tree; round timeout, event written, session kept', async t => {
   const s = setup(t, { task: { timeout_sec: 2 } });
   const childPid = path.join(s.dir, 'grandchild.pid');
-  // The grandchild is started outside the CLI's job object: only taskkill /T reaches it then.
-  s.scenario([session('sess-t'), { write: { path: 'partial.txt', content: 'half done' } }, { child: childPid, outside_job: true }, { sleep: 60_000 }]);
-  const started = Date.now();
+  // The grandchild is started outside the CLI's job object: only taskkill /T reaches it then. A CLI that slept to the end
+  // writes finished; no bound on the elapsed time — a loaded machine (the full parallel run) only makes the worker slower.
+  const finished = path.join(s.dir, 'cli-finished.txt');
+  s.scenario([session('sess-t'), { write: { path: 'partial.txt', content: 'half done' } }, { child: childPid, outside_job: true }, { sleep: 120_000 },
+    { write: { path: finished, content: 'done' } }]);
   const r = s.worker(s.open());
-  assert.ok(Date.now() - started < 30_000, 'the worker does not wait for the CLI to finish');
+  assert.equal(fs.existsSync(finished), false, 'the worker does not wait for the CLI to finish');
   assert.equal(r.json.status, 'timeout', r.stdout);
   const row = s.round(1);
   assert.equal(row.status, 'timeout');
