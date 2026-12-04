@@ -31,8 +31,10 @@ const saysLoginFailed = text => LOGIN_FAILED.some(m => text.includes(m));
 // The zcli wrapper ships with the plugin; its absolute path works wherever the plugin is installed.
 // Quoted: the install path may hold spaces, and the hint is meant to be pasted into a shell.
 // The browser login keeps no refresh token and dies with its token (CEA-21); a Coding Plan API key does not expire.
-const ZCLI_LOGIN = `"${fileURLToPath(new URL('../../tools/zcli/zcli.cmd', import.meta.url))}" login-key`;
-const LOGIN_HINT = `the CLI login is not valid: sign in with a Coding Plan API key — run ${ZCLI_LOGIN} in a terminal `
+// PowerShell runs a quoted path only after the call operator "&"; cmd and Git Bash take it as it is (CEA-22).
+const ZCLI = `"${fileURLToPath(new URL('../../tools/zcli/zcli.cmd', import.meta.url))}" login-key`;
+const ZCLI_LOGIN = `PowerShell: & ${ZCLI}; cmd or Git Bash: ${ZCLI}`;
+const LOGIN_HINT = `the CLI login is not valid: sign in with a Coding Plan API key — run in a terminal (${ZCLI_LOGIN}) `
   + 'and paste the key from the "Personal Coding Plan" page of the z.ai account (the input is hidden)';
 
 /**
