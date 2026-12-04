@@ -904,3 +904,14 @@ require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(c.pid)); c.unref(
   assert.equal(r.reason, 'timeout');
   assert.ok(Date.now() - started < 15_000, `answered after ${Date.now() - started} ms`);
 });
+
+// CEA-24 R11: stderr of the CLI is kept up to 16 MB, its end (where the error is).
+test('login check: the stderr of the CLI is kept up to 16 MB, its tail', async t => {
+  let size = 0; let tail = '';
+  const code = "process.stderr.write('a'.repeat(20 * 1024 * 1024)); process.stderr.write('THE END');";
+  const adapter = scriptAdapter(code, ({ stderr_path }) => { size = fs.statSync(stderr_path).size; tail = fs.readFileSync(stderr_path, 'utf8').slice(-7); });
+  const r = await checkLogin({ agent: 'fake', adapter, ctx: checkCtx(t), model: 'p/m', effort: null });
+  assert.equal(r.ok, true);
+  assert.ok(size > 0 && size <= 16 * 1024 * 1024, String(size));
+  assert.equal(tail, 'THE END');
+});

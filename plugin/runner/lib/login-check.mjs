@@ -24,6 +24,8 @@ const DEFAULT_TTL_MS = 45 * 60_000;
 const MEMORY_FILE = 'login-check.json';
 // A stopped CLI gets this long to close its output: a process it left may hold it open (CEA-24 R10).
 const STOP_GRACE_MS = 5_000;
+// stderr is kept up to this many characters, its end, where the CLI writes its error (CEA-24 R11).
+const STDERR_MAX = 16 * 1024 * 1024;
 
 function msOf(value, fallback) {
   const ms = Number(value);
@@ -45,16 +47,31 @@ const norm = s => String(s).trim().toLowerCase();
  * a model other than the requested one: that request runs on a key the task did not ask for.
  * Resolves {code, signal, stderr, state, actual, stopped: null|'timeout'|'switched'}.
  */
+/** Keeps the last max characters of what is pushed. */
+function tailBuffer(max) {
+  const chunks = [];
+  let size = 0;
+  return {
+    push(chunk) {
+      chunks.push(chunk);
+      size += chunk.length;
+      while (chunks.length > 1 && size - chunks[0].length >= max) size -= chunks.shift().length;
+    },
+    text: () => chunks.join('').slice(-max),
+  };
+}
+
 function runCli(adapter, { script, args, cwd, env, limit, model }) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [script, ...args], { cwd, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-    const run = { state: {}, actual: null, stopped: null, stderr: '' };
+    const run = { state: {}, actual: null, stopped: null };
+    const stderr = tailBuffer(STDERR_MAX);
     let rest = '', grace = null, done = false;
     const end = (code, signal) => {
       if (done) return;
       done = true; clearTimeout(timer); clearTimeout(grace);
       if (rest) onLine(rest);
-      resolve({ ...run, code, signal });
+      resolve({ ...run, stderr: stderr.text(), code, signal });
     };
     // A CLI that does not close its output after the stop is no longer waited for: the check must answer.
     const stop = why => {
@@ -70,7 +87,7 @@ function runCli(adapter, { script, args, cwd, env, limit, model }) {
       if (run.actual && norm(run.actual) !== norm(model)) stop('switched');
     };
     child.stdout.setEncoding('utf8').on('data', chunk => { const lines = (rest + chunk).split(/\r?\n/); rest = lines.pop(); lines.forEach(onLine); });
-    child.stderr.setEncoding('utf8').on('data', chunk => { run.stderr += chunk; });
+    child.stderr.setEncoding('utf8').on('data', chunk => stderr.push(chunk));
     child.on('error', e => { done = true; clearTimeout(timer); clearTimeout(grace); reject(e); });
     child.on('close', end);
   });
