@@ -5,13 +5,18 @@
 //   zcli -m glm-5.4$max -p "…"              explicit reasoning level
 //   zcli -p "…"                             model by default (CLI default, see note below)
 //   zcli models                             list models from models.json
+//   zcli login-key                          sign in with a Coding Plan API key (typed hidden in the TUI)
+//   zcli login zai                          sign in through the browser
 //
+// Every CLI run gets a temporary copy of the personal provider config: on login the CLI writes its model selection
+// into that file, and without the copy it would be the desktop app's ~/.zcode/v2/provider_config.json.
 // The CLI has no --model flag. A model is selected by pointing the CLI at a temporary copy of the
 // personal provider config with another defaultModelSelection; the copy holds provider API keys,
 // lives in the user's temp dir and is removed after the run. Shared config files are never changed.
 // Note: if the requested model is unavailable, the CLI silently runs another model. To be sure,
 // pass --output-format stream-json and check "providerId"/"modelId" in the events.
 import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -31,6 +36,10 @@ for (let i = 0; i < args.length; i++) {
   else rest.push(a);
 }
 if (modelArg === undefined) fail('--model requires a value');
+const LOGIN_KEY_HELP = [
+  'zcli: in the ZCode window type /login zai-coding-plan-api-key and press Enter,',
+  'zcli: paste the key from https://z.ai/manage-apikey/apikey-list (the input is hidden), press Enter, then /exit.',
+].join('\n');
 
 const home = os.homedir();
 const cliDir = path.join(home, '.zcode', 'cli');
@@ -39,9 +48,6 @@ const env = { ...process.env };
 // Own credential store, separate from the desktop app. Scoped to the child process only.
 env.ZCODE_CREDENTIALS_FILE = path.join(cliDir, 'credentials.json');
 env.ZCODE_CREDENTIAL_SECRET_FILE = path.join(cliDir, 'credential.secret');
-// Let the CLI resolve its provider configs itself unless a model is selected below.
-delete env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE;
-delete env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE;
 
 function run(cmdArgs) {
   const r = spawnSync(process.execPath, [zcode, ...cmdArgs], { env, stdio: 'inherit' });
@@ -64,22 +70,41 @@ if (rest[0] === 'models') {
   process.exit(0);
 }
 
-if (!modelArg) process.exit(run(rest));
+// The login needs the secret file (32-4096 bytes) before it can write the store; made once, never replaced.
+function ensureSecret() {
+  const file = env.ZCODE_CREDENTIAL_SECRET_FILE;
+  if (fs.existsSync(file)) return;
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(file, crypto.randomBytes(48).toString('base64url'), { mode: 0o600, flag: 'wx' });
+  console.error('zcli: created ' + file);
+}
+
+if (rest[0] === 'login-key') {
+  if (rest.length > 1) fail('usage: zcli login-key — the key is typed in the ZCode window, never in the command line');
+  ensureSecret();
+  console.error(LOGIN_KEY_HELP);
+  rest.length = 0; // no arguments: the TUI
+} else if (rest[0] === 'login') {
+  ensureSecret();
+}
 
 const norm = s => String(s).trim().toLowerCase();
-const models = loadModels();
-let [id, level] = (() => { const i = modelArg.lastIndexOf('$'); return i > 0 ? [modelArg.slice(0, i), modelArg.slice(i + 1)] : [modelArg, null]; })();
-const model = models.find(m => norm(m.id) === norm(id))
-  ?? models.find(m => (m.aliases ?? []).some(a => norm(a) === norm(id)))
-  ?? models.find(m => norm(m.id.split('/').pop()) === norm(id));
-if (!model) fail(`unknown model "${id}" — add it to models.json`);
-if (model.enabled === false) fail(`model ${model.id} is disabled in models.json`);
-const levels = model.reasoning_levels ?? [];
-level ??= model.default_level ?? levels.at(-1);
-if (!level) fail(`no reasoning level for ${model.id}: pass id$level or set default_level in models.json`);
-if (levels.length && !levels.includes(level)) fail(`reasoning level "${level}" is not supported by ${model.id}; choose one of: ${levels.join(', ')}`);
-const slash = model.id.indexOf('/');
-const selection = { providerId: model.id.slice(0, slash), modelId: model.id.slice(slash + 1), options: { reasoningLevel: level } };
+function pickSelection() {
+  const models = loadModels();
+  let [id, level] = (() => { const i = modelArg.lastIndexOf('$'); return i > 0 ? [modelArg.slice(0, i), modelArg.slice(i + 1)] : [modelArg, null]; })();
+  const model = models.find(m => norm(m.id) === norm(id))
+    ?? models.find(m => (m.aliases ?? []).some(a => norm(a) === norm(id)))
+    ?? models.find(m => norm(m.id.split('/').pop()) === norm(id));
+  if (!model) fail(`unknown model "${id}" — add it to models.json`);
+  if (model.enabled === false) fail(`model ${model.id} is disabled in models.json`);
+  const levels = model.reasoning_levels ?? [];
+  level ??= model.default_level ?? levels.at(-1);
+  if (!level) fail(`no reasoning level for ${model.id}: pass id$level or set default_level in models.json`);
+  if (levels.length && !levels.includes(level)) fail(`reasoning level "${level}" is not supported by ${model.id}; choose one of: ${levels.join(', ')}`);
+  const slash = model.id.indexOf('/');
+  return { providerId: model.id.slice(0, slash), modelId: model.id.slice(slash + 1), options: { reasoningLevel: level } };
+}
+const selection = modelArg ? pickSelection() : null;
 
 // Built-in provider config with the highest revision (the one next to the CLI is stale).
 function newestBuiltin(root) {
@@ -103,18 +128,22 @@ function newestBuiltin(root) {
 const builtin = newestBuiltin(path.join(v2Dir, 'runtime', 'provider'));
 const personal = path.join(v2Dir, 'provider_config.json');
 if (!builtin) fail('built-in provider config not found under ~/.zcode/v2/runtime/provider');
-if (!fs.existsSync(personal)) fail('personal provider config not found: ' + personal);
-for (const f of [env.ZCODE_CREDENTIALS_FILE, env.ZCODE_CREDENTIAL_SECRET_FILE]) if (!fs.existsSync(f)) fail('missing ' + f + ' — run: zcli login zai');
+if (selection && !fs.existsSync(personal)) fail('personal provider config not found: ' + personal);
+if (selection) for (const f of [env.ZCODE_CREDENTIALS_FILE, env.ZCODE_CREDENTIAL_SECRET_FILE]) if (!fs.existsSync(f)) fail('missing ' + f + ' — run: zcli login-key');
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'zcli-'));
 try {
-  const cfg = JSON.parse(fs.readFileSync(personal, 'utf8'));
-  cfg.config.defaultModelSelection = selection;
   const copy = path.join(tmp, 'provider_config.json');
-  fs.writeFileSync(copy, JSON.stringify(cfg, null, 2), { mode: 0o600 });
+  // No personal config yet (the app never ran): the CLI creates one in the temp dir.
+  if (fs.existsSync(personal)) {
+    const cfg = JSON.parse(fs.readFileSync(personal, 'utf8'));
+    if (selection) cfg.config.defaultModelSelection = selection;
+    fs.writeFileSync(copy, JSON.stringify(cfg, null, 2), { mode: 0o600 });
+  }
+  // The CLI uses both paths only when both are set; with one of them it falls back to the app's files.
   env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE = copy;
   env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE = builtin;
-  console.error(`zcli: model ${selection.providerId}/${selection.modelId} (reasoning: ${level})`);
+  if (selection) console.error(`zcli: model ${selection.providerId}/${selection.modelId} (reasoning: ${selection.options.reasoningLevel})`);
   process.exitCode = run(rest);
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });

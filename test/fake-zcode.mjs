@@ -10,8 +10,14 @@
 // become the session id and the providerId/modelId of the session model; {"stderr": <text>}; {"write": {"path",
 // "content"}} a file relative to cwd; {"sleep": <ms>}; {"exit": <code>} ends at once with that code.
 // "hang": {"on": "version"}: --version never ends (the caller's time limit stops it).
+// A prompt that starts with "[agent-task:login-check]" is the runner's login check (runner/lib/login-check.mjs): it runs
+// "probe" steps of the scenario, by default a successful turn, appends to "probe_record" and leaves "record" and
+// "sessions" alone. No arguments (the TUI) or "login ...": like the real CLI's login, it writes defaultModelSelection
+// into ZCODE_PERSONAL_PROVIDER_CONFIG_FILE when both config variables are set, else into ~/.zcode/v2/provider_config.json
+// (the desktop app's file), and appends {argv, personal, credentials, secret} to "login_record".
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 const FALLBACK_MODEL = 'deepseek/deepseek-flash';
@@ -54,23 +60,15 @@ const fill = (value, vars) => (typeof value === 'string'
   : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, fill(v, vars)]))
   : value);
 
-async function runPrompt() {
-  const [prompt] = [...values('-p'), ...values('--prompt')];
-  if (!prompt) {
-    process.stderr.write('Error: --prompt requires non-empty text. (traceId: fake)\n');
-    process.exitCode = 1;
-    return;
-  }
-  const s = session();
-  const slash = s.model.indexOf('/');
-  const vars = { session: s.id, provider: s.model.slice(0, slash), model: s.model.slice(slash + 1) };
-  const attachments = values('--attach').map(p => ({ path: p, content: fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : null }));
-  if (scenario.record) {
-    fs.appendFileSync(scenario.record, JSON.stringify({ argv, env: { ...process.env }, cwd: process.cwd(), attachments,
-      selection: s.selection, personal: process.env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE ?? null,
-      builtin: process.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE ?? null }) + '\n');
-  }
-  for (const step of scenario.steps ?? []) {
+const PROBE = '[agent-task:login-check]';
+const PROBE_OK = [
+  { print: { type: 'model.request', sessionId: '{{session}}', payload: { providerId: '{{provider}}', modelId: '{{model}}' } } },
+  { print: { type: 'turn.completed', sessionId: '{{session}}', payload: { resultType: 'success' } } },
+  { print: { type: 'result', sessionId: '{{session}}', response: 'OK', usage: { inputTokens: 1, outputTokens: 1 } } },
+];
+
+async function runSteps(steps, vars) {
+  for (const step of steps) {
     if ('print' in step) process.stdout.write((typeof step.print === 'string' ? fill(step.print, vars) : JSON.stringify(fill(step.print, vars))) + '\n');
     else if ('stderr' in step) process.stderr.write(step.stderr + '\n');
     else if ('write' in step) fs.writeFileSync(path.resolve(step.write.path), step.write.content);
@@ -80,11 +78,59 @@ async function runPrompt() {
   }
 }
 
+async function runProbe(prompt) {
+  const picked = newSessionModel();
+  const slash = picked.model.indexOf('/');
+  const vars = { session: 'sess_login_check', provider: picked.model.slice(0, slash), model: picked.model.slice(slash + 1) };
+  if (scenario.probe_record) {
+    fs.appendFileSync(scenario.probe_record, JSON.stringify({ argv, prompt, cwd: process.cwd(), selection: picked.selection,
+      env: { ...process.env } }) + '\n');
+  }
+  await runSteps(scenario.probe ?? PROBE_OK, vars);
+}
+
+// What the real CLI does on login (prepareCliProviderRuntimeEnv, persistStandaloneCodingPlanConnection in zcode.cjs).
+function runLogin() {
+  const own = process.env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE;
+  const home = process.env.USERPROFILE || process.env.HOME || os.homedir();
+  const personal = own && process.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE ? own : path.join(home, '.zcode', 'v2', 'provider_config.json');
+  const cfg = readJson(personal) ?? { config: {} };
+  cfg.config.defaultModelSelection = { providerId: 'account:zai-individual-coding-plan', modelId: 'GLM-5.4' };
+  fs.mkdirSync(path.dirname(personal), { recursive: true });
+  fs.writeFileSync(personal, JSON.stringify(cfg));
+  if (scenario.login_record) {
+    fs.appendFileSync(scenario.login_record, JSON.stringify({ argv, personal, credentials: process.env.ZCODE_CREDENTIALS_FILE ?? null,
+      secret: process.env.ZCODE_CREDENTIAL_SECRET_FILE ?? null }) + '\n');
+  }
+}
+
+async function runPrompt() {
+  const [prompt] = [...values('-p'), ...values('--prompt')];
+  if (!prompt) {
+    process.stderr.write('Error: --prompt requires non-empty text. (traceId: fake)\n');
+    process.exitCode = 1;
+    return;
+  }
+  if (prompt.startsWith(PROBE)) { await runProbe(prompt); return; }
+  const s = session();
+  const slash = s.model.indexOf('/');
+  const vars = { session: s.id, provider: s.model.slice(0, slash), model: s.model.slice(slash + 1) };
+  const attachments = values('--attach').map(p => ({ path: p, content: fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : null }));
+  if (scenario.record) {
+    fs.appendFileSync(scenario.record, JSON.stringify({ argv, env: { ...process.env }, cwd: process.cwd(), attachments,
+      selection: s.selection, personal: process.env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE ?? null,
+      builtin: process.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE ?? null }) + '\n');
+  }
+  await runSteps(scenario.steps ?? [], vars);
+}
+
 if (argv[0] === '--version' || argv[0] === '-v') {
   if (scenario.hang?.on === 'version') setTimeout(() => {}, 60000);
   else process.stdout.write('0.18.3\n');
 } else if (argv.includes('-p') || argv.includes('--prompt')) {
   await runPrompt();
+} else if (argv.length === 0 || argv[0] === 'login') {
+  runLogin();
 } else {
   process.stderr.write(`Error: fake-zcode: unexpected arguments ${JSON.stringify(argv)}\n`);
   process.exitCode = 1;
