@@ -123,6 +123,11 @@ agent-task submit --agent codex|glm --base <ref> --statement <файл> --reques
   проверки входов и повтора `request_id`, до записи задачи и рабочей копии,
   runner делает короткий раунд CLI с моделью задачи во временном каталоге
   (`runner/lib/login-check.mjs`: `prepareLaunch`, `parseLine`, `finish` модуля).
+  CLI сообщил другую модель, чем просили, — runner сразу останавливает его (запрос
+  идёт на чужой ключ) и спрашивает `loginFallback` модуля: у `glm` это
+  `login_required` («ZCode switched to <provider> …: the Z.ai login does not work»:
+  при мёртвом входе Z.ai ZCode молча берёт другого поставщика из личного конфига),
+  без `loginFallback` — `model_mismatch`.
   Исход `login_required` — отказ `login_required` (код 3) с подсказкой входа;
   задача и раунд не создаются. Прочие сбои проверки `submit` не останавливают:
   их покажет раунд. Предел — 120 с (`AGENT_TASK_LOGIN_CHECK_TIMEOUT_MS`); цена —
@@ -131,6 +136,8 @@ agent-task submit --agent codex|glm --base <ref> --statement <файл> --reques
   (`<state_root>/login-check.json`, `AGENT_TASK_LOGIN_CHECK_TTL_MS`, 0 — не запоминать)
   и забывается, если у модуля сменился `loginStamp` (у `glm` — время и размер
   `credentials.json`, то есть новый вход). Непройденная не запоминается.
+  Запомненную проверку провайдера стирают `login_required` проверки (и в `doctor`)
+  и раунд, закончившийся `login_required` или `model_mismatch`.
   `doctor` проверяет всегда.
 - `--branch` и `--worktree` задаёт вызывающий (решение 6). Свои имена runner
   берёт, только если ключа нет: ветка `<agent>/<task_id>`, worktree
@@ -749,6 +756,7 @@ agent-task revise <task_id> --round <N> --request-id <id> --remarks <файл>
 | `finish(ctx)` | `{exit_code, signal, state, stderr_path, round_dir, worktree}`: код выхода, сигнал, накопленное `state`, путь `stderr.log`, каталог раунда и worktree | `{status, reason, message, report_text, session_id, usage, context}` |
 | `reportInstructions` | — | текст для `{{report_instructions}}` |
 | `supports` | — | `{disallow: bool, login_check?: bool}`: `login_check` — вход проверяется коротким раундом (разделы 4.2, 4.8) |
+| `loginFallback` (необязательна) | `{requested, actual}` | текст отказа `login_required`, когда в проверке входа CLI сообщил другую модель (`glm`: ZCode ушёл на другого поставщика, вход Z.ai не работает); без функции — `model_mismatch` (раздел 4.2) |
 | `loginStamp` (необязательна) | `{settings, env}` | строка, меняющаяся с каждым новым входом CLI, или `null`; по ней `submit` забывает запомненную проверку входа (раздел 4.2) |
 
 Подменный CLI для тестов (`node:test`) — скрипт Node, который по переменным

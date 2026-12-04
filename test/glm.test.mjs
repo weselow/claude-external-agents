@@ -767,6 +767,85 @@ test('glm submit: a passed login check is remembered; a new login (credentials.j
   assert.equal(s.probes().length, 2);
 });
 
+// R6: with the Z.ai login dead, ZCode silently runs another provider of the personal config (a paid key of the user)
+// and answers; the check compares the model the CLI reports with the requested one and stops it at once.
+const SWITCHED = [
+  { print: { type: 'model.request', sessionId: '{{session}}', payload: { providerId: 'deepseek', modelId: 'deepseek-flash' } } },
+  { sleep: 30000 },
+  { print: { type: 'turn.completed', sessionId: '{{session}}', payload: { resultType: 'success' } } },
+  { print: { type: 'result', sessionId: '{{session}}', response: 'OK', usage: { inputTokens: 1, outputTokens: 1 } } },
+];
+
+test('glm submit: the CLI answering with another provider is login_required, the CLI stopped at once', t => {
+  const z = zcodeHome(t);
+  const s = probeScenario(t, SWITCHED);
+  const started = Date.now();
+  const out = submitGlm(t, ['--model', 'flash'], undefined, { ZCODE_CLI_PATH: FAKE_ZCODE, AGENT_FAKE_SCENARIO: s.file, ...z.env });
+  assert.equal(out.r.code, 3, out.r.stdout + out.r.stderr);
+  assert.equal(out.r.json.error.code, 'login_required');
+  assert.match(out.r.json.error.message, /ZCode switched to deepseek \(deepseek\/deepseek-flash\)/);
+  assert.match(out.r.json.error.message, /Z\.ai login does not work/);
+  assert.match(out.r.json.error.message, /zcli\.cmd" login-key/);
+  assert.deepEqual(out.tasks(), [], 'no task record');
+  assert.ok(Date.now() - started < 25_000, 'the CLI is stopped, not waited for');
+});
+
+test('glm doctor --agent glm: login_live fails when the CLI answers with another provider', t => {
+  const z = zcodeHome(t);
+  const s = probeScenario(t, SWITCHED);
+  const r = runCli(['doctor', '--agent', 'glm'], { env: { AGENT_TASK_STATE_DIR: path.join(tmpDir(t), 's'), ZCODE_CLI_PATH: FAKE_ZCODE, AGENT_FAKE_SCENARIO: s.file, ...z.env } });
+  const c = byName(r.json.checks)['glm: login_live'];
+  assert.equal(c.ok, false);
+  assert.match(c.detail, /^login_required: ZCode switched to deepseek/);
+});
+
+// R7: a dead login seen anywhere forgets the remembered check of that agent and provider.
+const memoryFile = state => path.join(state, 'login-check.json');
+const remembered = state => Object.keys(JSON.parse(fs.readFileSync(memoryFile(state), 'utf8')));
+
+test('glm: login_required of doctor forgets the check remembered by submit; the next submit checks again', async t => {
+  let state = null;
+  t.after(() => state && workersGone(state)); // before the temp dirs: hooks run in order
+  const plugin = pluginCopy(t);
+  const dir = tmpDir(t);
+  state = path.join(dir, 'state');
+  const repo = tmpRepo(t);
+  const z = zcodeHome(t);
+  const statement = path.join(dir, 'statement.md');
+  fs.writeFileSync(statement, 'Задача\n');
+  let s = probeScenario(t);
+  let n = 0;
+  const env = () => ({ AGENT_TASK_STATE_DIR: state, ZCODE_CLI_PATH: FAKE_ZCODE, AGENT_FAKE_SCENARIO: s.file, ...z.env });
+  const submit = () => runCli(['submit', '--agent', 'glm', '--repo', repo, '--base', 'master', '--statement', statement, '--request-id', `r${++n}`, '--model', 'flash'],
+    { entry: plugin.entry, env: env() });
+  const first = submit();
+  assert.equal(first.code, 0, first.stdout + first.stderr);
+  assert.deepEqual(remembered(state), [`glm ${PROVIDER}`]);
+  s = probeScenario(t, LOGIN_FAILED);
+  runCli(['doctor', '--agent', 'glm'], { entry: plugin.entry, env: env() });
+  assert.deepEqual(remembered(state), [], 'forgotten by the failed doctor check');
+  assert.equal(submit().code, 3, 'checked again: the remembered pass would let it through');
+  assert.equal(s.probes().length, 2, 'doctor and submit');
+});
+
+for (const [name, steps, reason] of [
+  ['login_required', [{ stderr: LOGIN_ERROR }, { exit: 1 }], 'login_required'],
+  ['model_mismatch (ZCode switched to another provider)', [ev.title(), { print: { type: 'model.request', sessionId: '{{session}}', payload: { providerId: 'deepseek', modelId: 'deepseek-flash' } } }, { sleep: 30000 }], 'model_mismatch'],
+]) {
+  test(`glm through the worker: a round ending ${name} forgets the remembered login check of its provider`, t => {
+    const s = setup(t);
+    const state = path.dirname(path.dirname(s.taskDir('x')));
+    fs.mkdirSync(state, { recursive: true });
+    const now = Date.now();
+    fs.writeFileSync(memoryFile(state), JSON.stringify({ [`glm ${PROVIDER}`]: { at: now, stamp: 'a' }, 'glm other': { at: now, stamp: 'b' } }));
+    s.addTask('CEA-L', { statement: 'x' });
+    s.scenario('CEA-L', steps);
+    s.worker('CEA-L', s.open('CEA-L'));
+    assert.equal(s.result('CEA-L', 1).reason, reason);
+    assert.deepEqual(remembered(state), ['glm other'], 'only the provider of the task is forgotten');
+  });
+}
+
 // R1: the temp dir of the check may stay busy on Windows (a process the CLI left); the check still answers.
 test('login check: a temp dir that cannot be removed is reported, not thrown', async t => {
   const held = [];

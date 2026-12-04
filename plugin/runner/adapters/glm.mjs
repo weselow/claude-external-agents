@@ -35,6 +35,16 @@ const ZCLI_LOGIN = `"${fileURLToPath(new URL('../../tools/zcli/zcli.cmd', import
 const LOGIN_HINT = `the CLI login is not valid: sign in with a Coding Plan API key — run ${ZCLI_LOGIN} in a terminal `
   + 'and paste the key from the "Personal Coding Plan" page of the z.ai account (the input is hidden)';
 
+/**
+ * What the CLI answering with another model means (runner/lib/login-check.mjs): with its Z.ai login dead, ZCode
+ * silently runs another provider of the personal config (live run 2026-12-04: deepseek, on the user's paid key).
+ * A wrong key probably ends the same way rather than with auth_failed (CEA-21 R4).
+ */
+export function loginFallback({ requested, actual }) {
+  const provider = actual.slice(0, Math.max(actual.indexOf('/'), 0)) || actual;
+  return `ZCode switched to ${provider} (${actual}) instead of ${requested}: the Z.ai login does not work\n${LOGIN_HINT}`;
+}
+
 /** @type {{disallow: boolean, login_check: boolean}} */
 export const supports = Object.freeze({ disallow: true, login_check: true });
 

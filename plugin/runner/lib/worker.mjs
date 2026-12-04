@@ -14,6 +14,7 @@ import * as git from './git.mjs';
 import { isAlive, killTree, LaunchUnconfirmed, launchMethod, spawnDetached } from './proc.mjs';
 import { buildPrompt, loadReportSchema, parseReport } from './prompt.mjs';
 import { journal } from './journal.mjs';
+import { forgetLogin } from './login-check.mjs';
 import { TERMINAL_STATUSES } from './store.mjs';
 
 const HEARTBEAT_MS = 15_000;
@@ -48,6 +49,10 @@ const FORCED = {
   stalled: { status: 'stalled', reason: null },
   model_mismatch: { status: 'failed', reason: 'model_mismatch' },
 };
+
+// A round that ended so forgets the remembered login check of its provider (CEA-21 R7): with a dead Z.ai login ZCode
+// either fails or runs another provider (model_mismatch).
+const DEAD_LOGIN = new Set(['login_required', 'model_mismatch']);
 
 export const taskDir = (stateRoot, task_id) => path.join(stateRoot, 'tasks', task_id);
 export const roundDir = (stateRoot, task_id, round) => path.join(taskDir(stateRoot, task_id), `r${round}`);
@@ -608,6 +613,9 @@ function finishFromResult(ctx, store, task, res, log) {
     exit_code: res.exit_code ?? null, snapshot_sha: res.snapshot_sha ?? null, actual_model: res.actual_model ?? null };
   const fin = store.finishRound(task.task_id, res.round, fields, { event_id: res.event_id ?? randomUUID() });
   if (fin.changed) writeAtomic(path.join(ctx.stateRoot(), 'events', `${fin.event_id}.json`), JSON.stringify(eventOf(task, res, fin.event_id), null, 2) + '\n');
+  if (DEAD_LOGIN.has(res.reason)) {
+    forgetLogin({ stateRoot: ctx.stateRoot(), agent: task.agent, model: task.model, stderr: text => log('warn', 'login_check.forget_failed', { message: text.trim() }) });
+  }
   log(fin.changed ? 'info' : 'warn', 'round.finished', { status: fin.round.status, reason: fin.round.reason, changed: fin.changed, event_id: fin.event_id });
   return fin.round.status;
 }
