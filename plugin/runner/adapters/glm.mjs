@@ -22,16 +22,18 @@ const CONFIG_COPY = 'zcode-provider-config.json';
 // Informational stderr lines of a healthy run (appendix Б, "Исходы").
 const INFO_LINE = /^ZCode Built-in updated\b/;
 // Live run 2026-12-04: the login files were there, the token of the CLI login had expired. The first request to the model
-// failed with this code, in stderr or in an error event; "doctor" sees only the files.
+// failed with this code, in stderr or in an error event. The files check of doctor cannot see it; the live check
+// (runner/lib/login-check.mjs, supports.login_check) can.
 const LOGIN_FAILED = 'project_token_login_failed';
 // The zcli wrapper ships with the plugin; its absolute path works wherever the plugin is installed.
 // Quoted: the install path may hold spaces, and the hint is meant to be pasted into a shell.
-const ZCLI_LOGIN = `"${fileURLToPath(new URL('../../tools/zcli/zcli.cmd', import.meta.url))}" login zai`;
-const LOGIN_HINT = 'the CLI login is not valid (the login files exist, but the token does not work): sign in again with '
-  + `${ZCLI_LOGIN} (a browser opens)`;
+// The browser login keeps no refresh token and dies with its token (CEA-21); a Coding Plan API key does not expire.
+const ZCLI_LOGIN = `"${fileURLToPath(new URL('../../tools/zcli/zcli.cmd', import.meta.url))}" login-key`;
+const LOGIN_HINT = `the CLI login is not valid: sign in with a Coding Plan API key — run ${ZCLI_LOGIN} in a terminal, `
+  + 'then type /login zai-coding-plan-api-key in the ZCode window and paste the key (hidden)';
 
-/** @type {{disallow: boolean}} */
-export const supports = Object.freeze({ disallow: true });
+/** @type {{disallow: boolean, login_check: boolean}} */
+export const supports = Object.freeze({ disallow: true, login_check: true });
 
 export const reportInstructions = "В конце ответа — ровно один блок кода `json` с отчётом по схеме.";
 

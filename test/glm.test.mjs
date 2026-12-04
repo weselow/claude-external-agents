@@ -12,12 +12,12 @@ import { mergeConfig, readJsonFile } from '../plugin/runner/lib/config.mjs';
 import { isAlive, killTree } from '../plugin/runner/lib/proc.mjs';
 import { openStore } from '../plugin/runner/lib/store.mjs';
 import { NASTY, NASTY_NORMALIZED, REPORT } from './fixtures.mjs';
-import { cleanEnv, git, pluginCopy, pluginRoot, repoRoot, runCli, tmpDir, tmpRepo } from './helpers.mjs';
+import { cleanEnv, git, pluginCopy, pluginRoot, repoRoot, runCli, tmpDir, tmpRepo, workersGone } from './helpers.mjs';
 
 const FAKE_ZCODE = path.join(repoRoot, 'test', 'fake-zcode.mjs');
 const ZCLI = path.join(pluginRoot, 'tools', 'zcli', 'zcli.cmd');
 // The install path may hold spaces (C:\Users\Ivan Petrov\...): the hint quotes it so it can be pasted into a shell.
-const ZCLI_LOGIN = `"${ZCLI}" login zai`;
+const ZCLI_LOGIN = `"${ZCLI}" login-key`;
 const DEFAULTS = readJsonFile(path.join(pluginRoot, 'config', 'config.json'));
 const SHIPPED_MODELS = loadModels(path.join(pluginRoot, 'config', 'models.json'));
 const PROVIDER = 'account:zai-individual-coding-plan';
@@ -383,7 +383,7 @@ test('check 27, glm finish: the same code in a turn.failed event is login_requir
     const o = finishWith(t, { lines: [ev.title(), failed], exit_code });
     assert.deepEqual([o.status, o.reason], ['failed', 'login_required'], 'exit ' + exit_code);
     assert.match(o.message, /project_token_login_failed: sign in again/);
-    assert.match(o.message, /zcli\.cmd" login zai/);
+    assert.match(o.message, /zcli\.cmd" login-key/);
   }
 });
 
@@ -609,7 +609,7 @@ test('check 27 through the worker: an expired CLI login ends the round as failed
   s.worker('CEA-G', s.open('CEA-G'));
   const res = s.result('CEA-G', 1);
   assert.deepEqual([res.status, res.reason, res.exit_code], ['failed', 'login_required', 1]);
-  assert.match(res.message, /zcli\.cmd" login zai/);
+  assert.match(res.message, /zcli\.cmd" login-key/);
 });
 
 // ---- check 20 with the shipped config/models.json ----
@@ -625,7 +625,7 @@ test('glm models: the shipped section resolves; levels low/high/max, default hig
   }
 });
 
-function submitGlm(t, args, models) {
+function submitGlm(t, args, models, env = {}) {
   const plugin = pluginCopy(t, models ? { models } : {});
   const repo = tmpRepo(t);
   const dir = tmpDir(t);
@@ -634,8 +634,9 @@ function submitGlm(t, args, models) {
   const state = path.join(dir, 'state');
   const before = git(repo, 'branch', '--list') + git(repo, 'worktree', 'list');
   const r = runCli(['submit', '--agent', 'glm', '--repo', repo, '--base', 'master', '--statement', statement, '--request-id', 'r1', ...args],
-    { entry: plugin.entry, env: { AGENT_TASK_STATE_DIR: state } });
-  return { r, created: fs.existsSync(state), changed: before !== git(repo, 'branch', '--list') + git(repo, 'worktree', 'list') };
+    { entry: plugin.entry, env: { AGENT_TASK_STATE_DIR: state, ...env } });
+  const tasks = () => { if (!fs.existsSync(path.join(state, 'agent-task.db'))) return []; const s = openStore(state); try { return s.listTasks(); } finally { s.close(); } };
+  return { r, state, tasks, created: fs.existsSync(state), changed: before !== git(repo, 'branch', '--list') + git(repo, 'worktree', 'list') };
 }
 
 const disabled = mergeConfig(SHIPPED_MODELS, {});
@@ -660,5 +661,63 @@ test('glm doctor through the runner: every glm check passes with a CLI and a hom
   const z = zcodeHome(t);
   const r = runCli(['doctor', '--agent', 'glm'], { env: { AGENT_TASK_STATE_DIR: path.join(tmpDir(t), 's'), ZCODE_CLI_PATH: FAKE_ZCODE, ...z.env } });
   const glmChecks = r.json.checks.filter(c => c.name.startsWith('glm: '));
-  assert.deepEqual(glmChecks.map(c => [c.name, c.ok]), [['glm: cli', true], ['glm: login', true], ['glm: personal_config', true], ['glm: builtin_config', true]]);
+  assert.deepEqual(glmChecks.map(c => [c.name, c.ok]), [['glm: cli', true], ['glm: login', true], ['glm: personal_config', true], ['glm: builtin_config', true],
+    ['glm: login_live', true]]);
+});
+
+// ---- the live login check (CEA-21): a short model request before work, a dead login is login_required ----
+
+const LOGIN_FAILED = [{ stderr: 'Error: project_token_login_failed (traceId: tr_9)' }, { exit: 1 }];
+
+function probeScenario(t, probe) {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'scenario.json');
+  const probe_record = path.join(dir, 'probe.jsonl');
+  fs.writeFileSync(file, JSON.stringify({ probe_record, ...(probe ? { probe } : {}) }));
+  return { file, probes: () => (fs.existsSync(probe_record) ? fs.readFileSync(probe_record, 'utf8').trim().split('\n').map(l => JSON.parse(l)) : []) };
+}
+
+test('glm doctor --agent glm: the live check fails on a dead login and names zcli login-key; files alone are not enough', t => {
+  const z = zcodeHome(t);
+  const s = probeScenario(t, LOGIN_FAILED);
+  const r = runCli(['doctor', '--agent', 'glm'], { env: { AGENT_TASK_STATE_DIR: path.join(tmpDir(t), 's'), ZCODE_CLI_PATH: FAKE_ZCODE, AGENT_FAKE_SCENARIO: s.file, ...z.env } });
+  assert.equal(r.code, 0);
+  const c = byName(r.json.checks);
+  assert.equal(c['glm: login'].ok, true, 'the files are there');
+  assert.equal(c['glm: login_live'].ok, false);
+  assert.match(c['glm: login_live'].detail, /login_required/);
+  assert.ok(c['glm: login_live'].detail.includes(ZCLI_LOGIN), c['glm: login_live'].detail);
+  assert.equal(r.json.healthy, false);
+  const [probe] = s.probes();
+  const def = resolveModel(SHIPPED_MODELS, 'glm', {});
+  assert.equal(`${probe.selection.providerId}/${probe.selection.modelId}`, def.model, 'the default model of models.json');
+  assert.equal(probe.selection.options.reasoningLevel, def.effort);
+  assert.equal(probe.env.ZCODE_CREDENTIALS_FILE, z.credentials, 'the CLI login files, as in a round');
+});
+
+test('glm submit: a dead login is login_required (exit 3) before the worktree; no task, no round', t => {
+  const z = zcodeHome(t);
+  const s = probeScenario(t, LOGIN_FAILED);
+  const out = submitGlm(t, ['--model', 'flash', '--effort', 'low'], undefined, { ZCODE_CLI_PATH: FAKE_ZCODE, AGENT_FAKE_SCENARIO: s.file, ...z.env });
+  assert.equal(out.r.code, 3, out.r.stdout + out.r.stderr);
+  assert.equal(out.r.json.error.code, 'login_required');
+  assert.match(out.r.json.error.message, /zcli\.cmd" login-key/);
+  assert.equal(out.changed, false, 'no branch, no worktree');
+  assert.deepEqual(out.tasks(), [], 'no task record: the round is not spent');
+  const [probe] = s.probes();
+  assert.deepEqual(probe.selection, { providerId: PROVIDER, modelId: 'GLM-5.3-Flash', options: { reasoningLevel: 'low' } }, 'the model of the task');
+  assert.ok(!probe.cwd.startsWith(out.state), 'the probe runs in a temp dir');
+  assert.equal(fs.existsSync(probe.cwd), false, 'the temp dir is removed');
+});
+
+test('glm submit: a live login passes the check; the task is made as before', async t => {
+  let out = null;
+  t.after(() => out && workersGone(out.state)); // before the temp dirs: hooks run in order
+  const z = zcodeHome(t);
+  const s = probeScenario(t);
+  out = submitGlm(t, ['--model', 'flash'], undefined, { ZCODE_CLI_PATH: FAKE_ZCODE, AGENT_FAKE_SCENARIO: s.file, ...z.env });
+  assert.equal(out.r.code, 0, out.r.stdout + out.r.stderr);
+  assert.equal(out.r.json.ok, true);
+  assert.equal(out.tasks().length, 1);
+  assert.equal(s.probes().length, 1);
 });

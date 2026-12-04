@@ -4,8 +4,9 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { agentNames, assertAgent, loadAdapter } from '../agents.mjs';
+import { agentNames, assertAgent, loadAdapter, resolveModel } from '../agents.mjs';
 import { loadConfig } from '../config.mjs';
+import { checkLogin } from '../login-check.mjs';
 
 const MIN_NODE = [22, 13];
 
@@ -54,14 +55,24 @@ function models(ctx) {
   return agentNames(ctx.env).map(a => `${a}: ${all[a]?.models?.length ?? 0} model(s), default ${all[a]?.default ?? 'none'}`).join('; ') + ` (${ctx.modelsPath})`;
 }
 
+// doctor --agent <a>: one short request with the default model (CEA-21). Not in a doctor of all agents: it costs a request.
+async function liveLogin(name, adapter, ctx) {
+  if (adapter.supports?.login_check !== true) return [];
+  let picked;
+  try { picked = resolveModel(ctx.models(), name, {}); } catch (e) { return [{ name: `${name}: login_live`, ok: false, detail: e.message }]; }
+  const r = await checkLogin({ agent: name, adapter, ctx, ...picked });
+  return r ? [{ name: `${name}: login_live`, ok: r.ok, detail: r.ok ? r.detail : `${r.reason}: ${r.detail}` }] : [];
+}
+
 // The module's own checks, prefixed with its name; a module that cannot run doctor is one failed check.
-async function agentChecks(name, ctx) {
+async function agentChecks(name, ctx, live) {
   let settings = {};
   try { settings = ctx.config().agents?.[name] ?? {}; } catch { /* reported by the "config" check */ }
   try {
     const adapter = await loadAdapter(name, ctx.env);
     const list = await adapter.doctor({ settings, env: ctx.env });
-    return list.map(c => ({ name: `${name}: ${c.name}`, ok: c.ok === true, detail: String(c.detail ?? '') }));
+    const checks = list.map(c => ({ name: `${name}: ${c.name}`, ok: c.ok === true, detail: String(c.detail ?? '') }));
+    return live ? [...checks, ...await liveLogin(name, adapter, ctx)] : checks;
   } catch (e) {
     return [{ name, ok: false, detail: e.message }];
   }
@@ -77,6 +88,6 @@ export async function run(opts, ctx) {
     await check('config', () => config(ctx)),
     await check('models', () => models(ctx)),
   ];
-  for (const name of opts.agent !== undefined ? [opts.agent] : agentNames(ctx.env)) checks.push(...await agentChecks(name, ctx));
+  for (const name of opts.agent !== undefined ? [opts.agent] : agentNames(ctx.env)) checks.push(...await agentChecks(name, ctx, opts.agent !== undefined));
   return { healthy: checks.every(c => c.ok), checks };
 }

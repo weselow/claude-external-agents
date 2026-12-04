@@ -120,7 +120,7 @@ export function spawnWorker(ctx, task_id, round, log = () => {}) {
 // ---- environment (section 5, step 3) ----
 
 /** Removes CLAUDE* and the module's prefixes (case-insensitive, as Windows names are), except env_keep. */
-function stripEnv(env, prefixes, keep = []) {
+export function stripEnv(env, prefixes, keep = []) {
   const up = s => s.toUpperCase();
   const strip = ['CLAUDE', ...prefixes].map(up);
   const kept = new Set(keep.map(up));
