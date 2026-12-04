@@ -426,6 +426,15 @@ function stopCli(r, child, reason, message = null) {
   r.log('warn', 'cli.stop', { reason, pid: child.pid, killed });
 }
 
+// The module may tell what the other model means (glm: another provider is a dead Z.ai login, CEA-24 R12).
+function mismatchMessage(r, actual) {
+  let said = null;
+  try { said = r.adapter.loginFallback?.({ requested: r.task.model, actual }) ?? null; } catch (e) {
+    r.log('warn', 'login_fallback.failed', { message: e.message });
+  }
+  return said ?? `requested ${r.task.model}, the CLI runs ${actual}`;
+}
+
 function onLine(r, child, rawLine) {
   const line = rawLine.replace(/\r$/, '');
   if (!line.trim()) return;
@@ -440,7 +449,7 @@ function onLine(r, child, rawLine) {
   if (u?.session_id && !r.live.session_id) fields.session_id = r.live.session_id = u.session_id;
   if (u?.actual_model) {
     if (u.actual_model !== r.live.actual_model) fields.actual_model = r.live.actual_model = u.actual_model;
-    if (norm(u.actual_model) !== norm(r.task.model)) stopCli(r, child, 'model_mismatch', `requested ${r.task.model}, the CLI runs ${u.actual_model}`);
+    if (norm(u.actual_model) !== norm(r.task.model)) stopCli(r, child, 'model_mismatch', mismatchMessage(r, u.actual_model));
   }
   if (u?.usage) r.live.usage = u.usage;
   if (u?.final_text != null) r.live.final_text = u.final_text;

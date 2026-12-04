@@ -610,7 +610,21 @@ test('glm check 22: the CLI runs another model — the round stops at once, fail
   assert.deepEqual([res.status, res.reason], ['failed', 'model_mismatch']);
   assert.equal(res.actual_model, FLASH);
   assert.match(res.message, /GLM-5\.3-Flash/);
+  assert.doesNotMatch(res.message, /login-key/, 'the same provider: not a login matter');
   assert.ok(Date.now() - started < 25_000, 'the CLI is stopped, not waited for');
+});
+
+// CEA-24 R12: with a dead Z.ai login ZCode runs another provider; the round says how to sign in.
+test('glm check 22: the CLI runs another provider — model_mismatch with the way to sign in', t => {
+  const s = setup(t);
+  s.addTask('CEA-D', { statement: 'x' });
+  s.scenario('CEA-D', [ev.title(), ev.model('deepseek', 'deepseek-flash'), { sleep: 30000 }]);
+  s.worker('CEA-D', s.open('CEA-D'));
+  const res = s.result('CEA-D', 1);
+  assert.deepEqual([res.status, res.reason], ['failed', 'model_mismatch']);
+  assert.match(res.message, /ZCode switched to deepseek \(deepseek\/deepseek-flash\)/);
+  assert.match(res.message, /^\s*PowerShell: & ".*zcli\.cmd" login-key$/m, 'the plugin copy of setup: its own path');
+  assert.match(res.message, /^\s*cmd or Git Bash: ".*zcli\.cmd" login-key$/m);
 });
 
 test('glm through the worker: a failing CLI is failed/cli_error with its Error: line, info lines left out', t => {

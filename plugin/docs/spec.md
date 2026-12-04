@@ -127,7 +127,9 @@ agent-task submit --agent codex|glm --base <ref> --statement <файл> --reques
   идёт на чужой ключ) и спрашивает `loginFallback` модуля: у `glm` это
   `login_required` («ZCode switched to <provider> …: the Z.ai login does not work»:
   при мёртвом входе Z.ai ZCode молча берёт другого поставщика из личного конфига),
-  без `loginFallback` — `model_mismatch`.
+  если поставщик другой; другая модель того же поставщика и модуль без
+  `loginFallback` — `model_mismatch`. Раунд с `model_mismatch` берёт текст
+  `loginFallback` в `message`, с подсказкой входа (CEA-24).
   Исход `login_required` — отказ `login_required` (код 3) с подсказкой входа;
   задача и раунд не создаются. Прочие сбои проверки `submit` не останавливают:
   их покажет раунд. Предел — 120 с (`AGENT_TASK_LOGIN_CHECK_TIMEOUT_MS`); цена —
