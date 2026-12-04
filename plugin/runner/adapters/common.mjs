@@ -16,13 +16,13 @@ export const isFile = file => { try { return fs.statSync(file).isFile(); } catch
 
 /**
  * node <script> ...args with a time limit: {ok, text} — exit 0 and the first output line, or why not. The limit comes
- * from the variable timeoutVar of env (the tests shorten it), else defaultMs. spawnSync's timeout kills only node
+ * from the variable timeoutVar of env (the tests shorten it), else defaultMs; cwd, when given, is where it runs. spawnSync's timeout kills only node
  * running the script, not what it started; the call ends, a stray process may stay.
  */
-export function probeCli(script, args, env, { timeoutVar, defaultMs }) {
+export function probeCli(script, args, env, { timeoutVar, defaultMs, cwd }) {
   const ms = Number(envValue(env, timeoutVar));
   const limit = Number.isFinite(ms) && ms > 0 ? ms : defaultMs;
-  const r = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env, windowsHide: true, timeout: limit });
+  const r = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env, cwd, windowsHide: true, timeout: limit });
   if (r.error?.code === 'ETIMEDOUT') return { ok: false, text: `no answer within ${limit} ms, stopped` };
   if (r.error) return { ok: false, text: r.error.message };
   const text = `${r.stdout ?? ''}\n${r.stderr ?? ''}`.split(/\r?\n/).map(l => l.trim()).find(Boolean) ?? '';

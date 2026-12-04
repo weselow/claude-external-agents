@@ -98,6 +98,17 @@ Worker может опрашивать Cloud кодом и отправлять 
 - Новое против постановки: `--ignore-user-config` (не читать `config.toml`, вход остаётся), `--strict-config`, `--skip-git-repo-check`, `codex doctor [--json]` — диагностика установки, входа и конфига без модели.
 - Имена событий `thread.started`, `turn.started`, `turn.completed`, `turn.failed`, `item.started|updated|completed` и поле `thread_id` найдены в `codex.exe`; состав полей и коды выхода не проверены.
 
+## Песочница Windows на диске M: (CEA-20)
+
+Разбор 2026-12-04, codex-cli 0.160.0, `[windows] sandbox = "elevated"` в `~/.codex/config.toml`.
+
+- **Что видно.** Раунд в рабочей копии на `M:\repos\...`: команды модели падают с `helper_unknown_error: setup refresh had errors`. В журнале `~/.codex/.sandbox/sandbox.<дата>.log` — `write ACE grant failed on <папка>: open ACL target for update` и `deny ACE failed on <папка>\.git` (и на `.git\worktrees\<имя>` основной копии). Так на M: с июня 2026 во всех журналах (раньше — `SetNamedSecurityInfoW failed: 5`); на C: та же проба проходит.
+- **Как воспроизвести без модели.** `codex sandbox -P :workspace -C <папка> -- cmd /c "echo ok> f && del f"`. Без `-P :workspace` (`codex sandbox -- cmd /c exit 0`, проверка `sandbox_run`) корней записи нет («processed 0 write roots»), поэтому старая проба проходит и на M:.
+- **Причина.** Перед запуском песочница сама меняет права папки: даёт запись группе `CodexSandboxUsers` и своему SID, запрещает запись в `.git`. Для этого процесс пользователя открывает папку с `WRITE_DAC`. На M: пользователю в этом отказано, хотя он владелец папок (новых тоже): `CreateFileW` с `READ_CONTROL` и `GENERIC_WRITE` проходит, с `WRITE_DAC` — ошибка 5; `icacls /grant` и `Set-Acl` на своей же новой папке на M: — «Отказано в доступе». На C: (`C:\temp\...`) владелец меняет права без явной записи о себе. В правах M: явной записи о пользователе нет: «Администраторы» F, «СИСТЕМА» F, «Прошедшие проверку» M (без `WRITE_DAC`), «Пользователи» RX; записи `OWNER RIGHTS` тоже нет, так что неявное право владельца на M: почему-то не действует. M: — виртуальный диск из файла (`C:\Repos\_devdrive\dev.vhdx`, NTFS, не Dev Drive); в системе стоят фильтры файловой системы, в том числе `file_protector` (похоже на Acronis). Какой именно слой отказывает, без прав администратора не выяснить.
+- **Режим `unelevated`** (`-c windows.sandbox="unelevated"`) на M: тоже отказывает («Access is denied»); на C: проходит. Настройкой runner это не обойти.
+- **Починка (не проверена, нужны права администратора).** Дать пользователю полный доступ явной записью: `icacls "M:\repos" /grant "<домен>\<пользователь>:(OI)(CI)F"` в окне с правами администратора, затем `agent-task doctor --agent codex --repo <папка>`. Не помогло — значит, отказывает фильтр, а не права: рабочие копии Codex держать на C: (полный клон, см. общую память `codex-sandbox-no-write-on-m-drive`).
+- **Проверка.** `agent-task doctor --agent codex --repo <папка задачи>` — проверка `sandbox_repo` пробует песочницу именно на этой папке и называет папки, на которые не встали права, и команду `icacls` для их общей папки.
+
 ## Приёмка первой версии
 
 - Первый запуск и доработка принимают многострочные UTF-8 промпты с кириллицей, кавычками и управляющими символами PowerShell без их интерпретации оболочкой.

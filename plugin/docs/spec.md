@@ -329,7 +329,7 @@ agent-task revise <task_id> --round <N> --request-id <id> --remarks <файл>
 | `models list [--agent <a>]` | Модели из `config/models.json` и модель по умолчанию | обязательна |
 | `models probe --agent <a> <id>` | Пробный запуск: запрошенная и фактическая модель (тратит токены) | по готовности |
 | `models refresh --agent <a>` | Перестраивает список по каталогу CLI (около 40 тыс. токенов) и предлагает сохранить его в `config/models.json`; у модуля без каталога — `unsupported_option` | по готовности, `glm` |
-| `doctor [--agent <a>]` | Версии Node, Git и CLI, вход в аккаунт, пути конфигов, доступ к каталогу состояния; у `codex` на Windows — запуск команды в песочнице без модели (`codex sandbox -- cmd /c exit 0`), сбой — проверка `sandbox_run` не пройдена с подсказкой | обязательна |
+| `doctor [--agent <a>] [--repo <путь>]` | Версии Node, Git и CLI, вход в аккаунт, пути конфигов, доступ к каталогу состояния; у `codex` на Windows — запуск команды в песочнице без модели (`codex sandbox -- cmd /c exit 0`), сбой — проверка `sandbox_run` не пройдена с подсказкой; с `--repo` у `codex` на Windows — та же проба с папкой как корнем записи, как в раунде (проверка `sandbox_repo`, проверка 31); `--repo` не папка — `bad_args` | обязательна |
 | `list [--active\|--all] [--repo <путь>]` | Задачи репозитория и их состояния | сделана |
 
 Состав первой версии решён (вопрос 9).
@@ -870,6 +870,14 @@ worktree (блокировка отпущена), до записи их имё�
 30. Раунд `completed`, но отчёт `status: blocked` — предупреждение раунда `executor_blocked`;
     раунд не изменил ни одного файла — `no_changes` (кроме запуска только на чтение); с любым из них `next_action` у `status`,
     `result` и `list` — `revise_or_abort`, а не `review` (CEA-19). Авто.
+31. `doctor --agent codex --repo <путь>` на Windows запускает
+    `codex sandbox -P :workspace -C <путь> -- cmd /c "echo ok> <файл> && del <файл>"`: папка становится
+    корнем записи, как в раунде, и настройка песочницы ставит разрешение на запись на неё и запрет на её
+    `.git` (у рабочей копии — и на `.git/worktrees/<имя>`). Сбой — проверка `sandbox_repo` не пройдена;
+    в подробностях — папки из строк `ACE failed on` журнала `~/.codex/.sandbox/sandbox*.log`, дописанных
+    после начала пробы, и команда `icacls "<их общая папка>" /grant "<домен>\\<пользователь>:(OI)(CI)F"`
+    для запуска с правами администратора; вне Windows проба пропускается (CEA-20). Авто; живая — на M:
+    не проходит, на C: проходит.
 
 ## 15. Открытые вопросы
 
@@ -959,7 +967,7 @@ worktree (блокировка отпущена), до записи их имё�
 | Запрещено | `--last` (чужая сессия при параллельных задачах), `--ephemeral` (нечего продолжать), `--worktree` (worktree ведёт runner), `--skip-git-repo-check` |
 | Окружение | общие правила; `CODEX_HOME` наследуется |
 | Не поддерживает | `--disallow` → `unsupported_option` |
-| `doctor` | `--version`, `login status`, на Windows — `sandbox -- cmd /c exit 0` (проверка `sandbox_run`, проверка 29); при желании `codex doctor --json` (без модели) |
+| `doctor` | `--version`, `login status`, на Windows — `sandbox -- cmd /c exit 0` (проверка `sandbox_run`, проверка 29); с `--repo` — `sandbox -P :workspace -C <путь> -- cmd /c …` с записью файла (проверка `sandbox_repo`, проверка 31); при желании `codex doctor --json` (без модели) |
 
 ## Приложение Б. zcode (GLM)
 

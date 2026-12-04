@@ -148,6 +148,77 @@ test('check 29, codex doctor: elsewhere than on Windows the probe is skipped, an
   assert.match(check.detail, /skipped/);
 });
 
+// CEA-20: doctor --repo tries the sandbox on the folder of the task: codex sets a write ACE on it and deny ACEs on its .git
+// (for a work tree also on .git/worktrees/<name>). On drive M: the user may not change permissions there (live run 2026-12-04).
+const SETUP_FAILED = 'windows sandbox failed: helper_unknown_error: setup refresh had errors';
+const repoCheck = (t, scenario, repo, extraEnv = {}) => codex.doctor({ settings: {}, repo, env: { CODEX_CLI_PATH: FAKE_CODEX, ...extraEnv,
+  AGENT_FAKE_SCENARIO: withScenario(t, scenario) } }).find(c => c.name === 'sandbox_repo');
+
+test('CEA-20, codex doctor: no repo — no sandbox_repo check', t => {
+  const checks = codex.doctor({ settings: {}, env: { CODEX_CLI_PATH: FAKE_CODEX, AGENT_FAKE_SCENARIO: withScenario(t, {}) } });
+  assert.equal(checks.some(c => c.name === 'sandbox_repo'), false);
+});
+
+test('CEA-20, codex doctor --repo: sandbox_repo writes a file in the sandbox of that folder (workspace profile) and passes', WINDOWS, t => {
+  const repo = tmpDir(t);
+  const service_record = path.join(tmpDir(t), 'service.jsonl');
+  const check = repoCheck(t, { service_record }, repo);
+  assert.equal(check.ok, true, check.detail);
+  assert.ok(check.detail.includes(repo), check.detail);
+  const calls = fs.readFileSync(service_record, 'utf8').trim().split('\n').map(l => JSON.parse(l)).filter(a => a[0] === 'sandbox');
+  const probe = calls.find(a => a.includes('-P'));
+  assert.deepEqual(probe.slice(0, 8), ['sandbox', '-P', ':workspace', '-C', repo, '--', 'cmd', '/c']);
+  assert.match(probe[8], /^echo ok> \S+ && del \S+$/);
+});
+
+test('CEA-20, codex doctor --repo: a refused setup names the folders from the sandbox log and the icacls command for their common folder', WINDOWS, t => {
+  const main = tmpDir(t);
+  const repo = path.join(main, '.worktrees', 'CEA-X');
+  fs.mkdirSync(repo, { recursive: true });
+  const home = tmpDir(t);
+  const gitdir = path.join(main, '.git', 'worktrees', 'CEA-X');
+  const log = [`[2026-12-04T19:56:12Z] write ACE grant failed on ${repo}: open ACL target for update`,
+    `[2026-12-04T19:56:12Z] deny ACE failed on ${path.join(repo, '.git')}: open deny ACL target for update`,
+    `[2026-12-04T19:56:12Z] deny ACE failed on ${gitdir}: open deny ACL target for update (READ_CONTROL | WRITE_DAC): access denied (os error 5)`,
+    // The summary line repeats the paths JSON-escaped: they are the same folders, named once.
+    `[2026-12-04T19:56:12Z] setup refresh completed with errors: ${JSON.stringify([`write ACE failed on ${repo}: open ACL target for update`])}`];
+  const check = repoCheck(t, { sandbox: { text: SETUP_FAILED, exit: 1, log } }, repo, { CODEX_HOME: home, USERDOMAIN: 'BOX', USERNAME: 'me' });
+  assert.equal(check.ok, false);
+  assert.ok(check.detail.includes(SETUP_FAILED), check.detail);
+  for (const p of [repo, path.join(repo, '.git'), gitdir]) assert.ok(check.detail.includes(p), `${p} in ${check.detail}`);
+  assert.equal(check.detail.includes(JSON.stringify(repo).slice(1, -1)), false, 'each folder once, not JSON-escaped again');
+  assert.ok(check.detail.includes(`icacls "${main}" /grant "BOX\\me:(OI)(CI)F"`), check.detail);
+  assert.match(check.detail, /elevated/);
+});
+
+test('CEA-20, codex doctor --repo: lines written to the log before the probe are not its failure', WINDOWS, t => {
+  const repo = tmpDir(t);
+  const home = tmpDir(t);
+  const old = path.join(home, '.sandbox', 'sandbox.2026-12-01.log');
+  fs.mkdirSync(path.dirname(old), { recursive: true });
+  fs.writeFileSync(old, 'write ACE grant failed on Q:\\old\\place: open ACL target for update\n');
+  const check = repoCheck(t, { sandbox: { text: SETUP_FAILED, exit: 1 } }, repo, { CODEX_HOME: home });
+  assert.equal(check.ok, false);
+  assert.doesNotMatch(check.detail, /old.place/);
+  assert.match(check.detail, /\.sandbox/, 'points to the log of the sandbox');
+});
+
+test('CEA-20, codex doctor --repo: a folder that does not exist fails the check without a probe', t => {
+  const repo = path.join(tmpDir(t), 'nope');
+  const service_record = path.join(tmpDir(t), 'service.jsonl');
+  const check = repoCheck(t, { service_record }, repo);
+  assert.equal(check.ok, false);
+  assert.ok(check.detail.includes(repo), check.detail);
+  const calls = fs.existsSync(service_record) ? fs.readFileSync(service_record, 'utf8') : '';
+  assert.doesNotMatch(calls, /":workspace"/);
+});
+
+test('CEA-20, codex doctor --repo: elsewhere than on Windows the probe is skipped, and passes', { skip: process.platform === 'win32' && 'checked on the other systems' }, t => {
+  const check = repoCheck(t, { sandbox: { text: SETUP_FAILED, exit: 1 } }, tmpDir(t));
+  assert.equal(check.ok, true);
+  assert.match(check.detail, /skipped/);
+});
+
 // A hung service call (--version, login status) ends at the limit instead of holding doctor or a round.
 function hangs(t, on) {
   const env = { CODEX_CLI_PATH: FAKE_CODEX, CODEX_PROBE_TIMEOUT_MS: '1500', AGENT_FAKE_SCENARIO: withScenario(t, { hang: { on } }) };

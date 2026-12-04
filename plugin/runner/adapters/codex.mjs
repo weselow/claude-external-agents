@@ -23,6 +23,13 @@ const PROBE_TIMEOUT_MS = 30_000;
 const STDERR_TAIL = 2000;
 // "codex sandbox" tries the Windows sandbox without a model: a command that cannot start fails it.
 const SANDBOX_PROBE = Object.freeze(['sandbox', '--', 'cmd', '/c', 'exit', '0']);
+// CEA-20: that probe has no write root, so it never touches the folder of a task. "-P :workspace -C <dir>" makes <dir> a write
+// root as a round does: the setup puts a write ACE on it and deny ACEs on its .git (for a work tree also on
+// .git/worktrees/<name>), then the command writes and removes a file there.
+const PROBE_FILE = '.agent-task-sandbox-probe';
+const repoProbe = dir => ['sandbox', '-P', ':workspace', '-C', dir, '--', 'cmd', '/c', `echo ok> ${PROBE_FILE} && del ${PROBE_FILE}`];
+// "write ACE grant failed on M:\repos\x: open ACL target for update", "deny ACE failed on M:\repos\x\.git: ..."
+const ACE_FAILED = /(?:write|deny) ACE (?:grant )?failed on (.+?): /;
 // Live run 2026-12-04: ~/.codex/.sandbox-bin was created by an elevated install; the CLI of a normal user cannot change
 // its permissions (helper_sandbox_lock_failed, SetNamedSecurityInfoW error 5), and no command of the model starts.
 const SANDBOX_HINT = 'the directory ~/.codex/.sandbox-bin belongs to Administrators, so the CLI cannot change its permissions: '
@@ -136,12 +143,77 @@ function sandboxRun(script, env) {
     : { name: 'sandbox_run', ok: false, detail: `${r.text}; ${SANDBOX_HINT}` };
 }
 
-/** @param {import('./interface.mjs').AdapterConfig} cfg @returns {import('./interface.mjs').Check[]} */
-export function doctor({ settings = {}, env = {} }) {
+// ---- the sandbox on the folder of a task (CEA-20) ----
+
+const sandboxLogDir = env => path.join(envValue(env, 'CODEX_HOME')
+  ?? path.join(envValue(env, 'USERPROFILE') ?? envValue(env, 'HOME') ?? '', '.codex'), '.sandbox');
+
+/** The newest sandbox*.log of the CLI: {file, size}, or null. */
+function newestLog(dir) {
+  let newest = null;
+  let names = [];
+  try { names = fs.readdirSync(dir).filter(n => /^sandbox.*\.log$/.test(n)); } catch { return null; }
+  for (const name of names) {
+    const file = path.join(dir, name);
+    const st = fs.statSync(file, { throwIfNoEntry: false });
+    if (st && (!newest || st.mtimeMs >= newest.mtimeMs)) newest = { file, size: st.size, mtimeMs: st.mtimeMs };
+  }
+  return newest;
+}
+
+/** Folders the setup of the probe could not set permissions on: from the lines the log got after mark. */
+function failedFolders(dir, mark) {
+  const now = newestLog(dir);
+  if (!now) return [];
+  let text;
+  try { text = fs.readFileSync(now.file).subarray(mark?.file === now.file ? mark.size : 0).toString('utf8'); } catch { return []; }
+  // The summary line ("errors=[...]") repeats the paths JSON-escaped: unescaped, they fold into the same folders.
+  return [...new Set(text.split(/\r?\n/).map(l => l.match(ACE_FAILED)?.[1]?.replace(/\\\\/g, '\\')).filter(Boolean))];
+}
+
+/** The deepest folder holding all the paths (case-insensitive on Windows), or null. */
+function commonFolder(paths) {
+  const same = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
+  const [first, ...rest] = paths.map(p => path.resolve(p).split(path.sep));
+  if (!first) return null;
+  let n = first.length;
+  for (const parts of rest) {
+    let i = 0;
+    while (i < Math.min(n, parts.length) && same(first[i], parts[i])) i++;
+    n = i;
+  }
+  return n ? first.slice(0, n).join(path.sep) || path.sep : null;
+}
+
+function repoHint(folders, env, logDir) {
+  if (!folders.length) return `see the newest sandbox*.log in ${logDir} for "ACE failed on" lines`;
+  const user = `${envValue(env, 'USERDOMAIN') ?? '%USERDOMAIN%'}\\${envValue(env, 'USERNAME') ?? '%USERNAME%'}`;
+  return `the sandbox could not set permissions on: ${folders.join('; ')} (log: ${logDir}). Live run 2026-12-04: on drive M: `
+    + 'the user, though the owner, was refused WRITE_DAC; from an elevated prompt grant it explicitly: '
+    + `icacls "${commonFolder(folders)}" /grant "${user}:(OI)(CI)F", then run doctor --repo again; if it still fails, keep the `
+    + 'repository and its work trees on a drive where this check passes';
+}
+
+/** Whether a round could work in repo: the sandbox sets its permissions there and a command writes a file. */
+function sandboxRepo(script, env, repo) {
+  const name = 'sandbox_repo';
+  if (!script) return { name, ok: false, detail: 'skipped: no codex CLI' };
+  if (process.platform !== 'win32') return { name, ok: true, detail: 'skipped: the sandbox probe runs on Windows only' };
+  if (!fs.statSync(repo, { throwIfNoEntry: false })?.isDirectory()) return { name, ok: false, detail: `not a folder: ${repo}` };
+  const logDir = sandboxLogDir(env);
+  const mark = newestLog(logDir);
+  const r = probeCli(script, repoProbe(repo), env, { timeoutVar: 'CODEX_PROBE_TIMEOUT_MS', defaultMs: PROBE_TIMEOUT_MS, cwd: repo });
+  if (r.ok) return { name, ok: true, detail: `a command writes in the sandbox of ${repo}` };
+  return { name, ok: false, detail: `${repo}: ${r.text}; ${repoHint(failedFolders(logDir, mark), env, logDir)}` };
+}
+
+/** @param {import('./interface.mjs').AdapterConfig & {repo?: string}} cfg @returns {import('./interface.mjs').Check[]} */
+export function doctor({ settings = {}, env = {}, repo }) {
   let sandbox;
   try { sandbox = { name: 'sandbox', ok: true, detail: sandboxOf(settings) }; } catch (e) { sandbox = { name: 'sandbox', ok: false, detail: e.message }; }
   const { script, checks } = cliChecks(env);
-  return [...checks, sandbox, sandboxRun(script, env), { name: 'report_schema', ok: isFile(SCHEMA), detail: SCHEMA }];
+  return [...checks, sandbox, sandboxRun(script, env), ...(repo === undefined ? [] : [sandboxRepo(script, env, repo)]),
+    { name: 'report_schema', ok: isFile(SCHEMA), detail: SCHEMA }];
 }
 
 /** Common rules only: CODEX_HOME (login, sessions) is inherited. @returns {import('./interface.mjs').EnvRules} */
@@ -213,7 +285,7 @@ function sandboxLine(text, pattern) {
 
 function sandboxMessage(found) {
   const hint = found.includes('helper_sandbox_lock_failed') ? SANDBOX_HINT : 'commands of the model cannot start or write files';
-  return `the sandbox of the CLI failed (${found}): ${hint}; check with: agent-task doctor --agent codex`;
+  return `the sandbox of the CLI failed (${found}): ${hint}; check with: agent-task doctor --agent codex --repo <work tree of the task>`;
 }
 
 // A command of the model the sandbox refused (live: status "failed", exit_code -1) whose output says why: the round is
