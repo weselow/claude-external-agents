@@ -5,6 +5,7 @@
       {
         "id": "gpt-6-sol",
         "title": "GPT-6-Sol",
+        "aa_slug": "gpt-6-sol",
         "aliases": ["sol"],
         "reasoning_levels": ["low", "medium", "high", "xhigh", "max", "ultra"],
         "default_level": "high",
@@ -14,6 +15,7 @@
       {
         "id": "gpt-6.1-sol",
         "title": "GPT-6.1-Sol",
+        "aa_slug": "gpt-6-1-sol",
         "aliases": [],
         "reasoning_levels": ["low", "medium", "high", "xhigh", "max", "ultra"],
         "default_level": "high",
@@ -23,6 +25,7 @@
       {
         "id": "gpt-6.2-sol",
         "title": "GPT-6.2-Sol",
+        "aa_slug": "gpt-6-2-sol",
         "aliases": [],
         "reasoning_levels": ["low", "medium", "high", "xhigh", "max", "ultra"],
         "default_level": "high",
@@ -38,6 +41,7 @@
       {
         "id": "account:zai-individual-coding-plan/GLM-5.4",
         "title": "GLM-5.4",
+        "aa_slug": "glm-5-4",
         "aliases": ["glm-5.4"],
         "reasoning_levels": ["low", "high", "max"],
         "default_level": "high",
@@ -47,6 +51,7 @@
       {
         "id": "account:zai-individual-coding-plan/GLM-5.3-Flash",
         "title": "GLM-5.3 Flash",
+        "aa_slug": "glm-5-3-flash",
         "aliases": ["glm-5.3-flash", "flash"],
         "reasoning_levels": ["low", "high", "max"],
         "default_level": "high",
@@ -56,6 +61,7 @@
       {
         "id": "account:zai-individual-coding-plan/GLM-5.3",
         "title": "GLM-5.3",
+        "aa_slug": "glm-5-3",
         "aliases": ["glm-5.3"],
         "reasoning_levels": ["low", "high", "max"],
         "default_level": "high",
