@@ -11,7 +11,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { loadAdapter } from './agents.mjs';
 import { RunnerError } from './errors.mjs';
 import * as git from './git.mjs';
-import { isAlive, killTree, spawnDetached } from './proc.mjs';
+import { isAlive, killTree, launchMethod, spawnDetached } from './proc.mjs';
 import { buildPrompt, loadReportSchema, parseReport } from './prompt.mjs';
 import { journal } from './journal.mjs';
 import { TERMINAL_STATUSES } from './store.mjs';
@@ -72,14 +72,33 @@ function roundLog(dir, task_id, round) {
 }
 
 /**
- * Starts `agent-task worker` detached (section 5) and writes its pid into the round at once, so
- * reconciliation does not take a fresh queued round for a lost one. Returns the pid.
+ * Starts `agent-task worker` detached by the configured method (worker_launch, section 5) and writes its pid into
+ * the round at once, so reconciliation does not take a fresh queued round for a lost one. log: the caller's
+ * journal. Returns the pid.
  */
-export function spawnWorker(ctx, task_id, round) {
+export function spawnWorker(ctx, task_id, round, log = () => {}) {
   const store = ctx.store(); // also makes sure the state root, the worker's cwd, exists
   const entry = path.join(ctx.pluginRoot, 'runner', 'agent-task.mjs');
+  const args = ['worker', '--task', task_id, '--round', String(round)];
   // cwd is the state root, not the caller's directory: a long-lived process must not hold that one.
-  const pid = spawnDetached(entry, ['worker', '--task', task_id, '--round', String(round)], { env: ctx.env, cwd: ctx.stateRoot() });
+  const opts = { env: ctx.env, cwd: ctx.stateRoot() };
+  const setting = ctx.config().worker_launch ?? 'auto';
+  let method = launchMethod(setting);
+  const t0 = Date.now();
+  let pid;
+  try {
+    // Tests make the launch fail here to reach the fallback below (section 5).
+    if (ctx.env.AGENT_TASK_TEST_LAUNCH_FAIL === method) throw new RunnerError('internal', `test: ${method} launch fails`);
+    pid = spawnDetached(entry, args, { ...opts, method });
+  } catch (e) {
+    if (setting !== 'auto' || method === 'spawn') throw e;
+    // auto: a worker that may end with the calling command is still better than no round at all.
+    log({ level: 'warn', event: 'worker.launch_fallback', method, message: e.message, duration_ms: Date.now() - t0 });
+    ctx.stderr?.(`agent-task: worker launch via ${method} failed, started as a child process; it may end with the calling command: ${e.message}\n`);
+    method = 'spawn';
+    pid = spawnDetached(entry, args, { ...opts, method });
+  }
+  log({ event: 'worker.launched', method, worker_pid: pid, duration_ms: Date.now() - t0 });
   store.updateRound(task_id, round, { worker_pid: pid });
   return pid;
 }

@@ -38,6 +38,7 @@ test('config: shipped defaults match spec section 11', () => {
   assert.deepEqual(values.git_identity, { name: 'agent-task', email: 'agent-task@localhost' });
   assert.equal(values.worktrees_root, null);
   assert.equal(values.notify, null);
+  assert.equal(values.worker_launch, 'auto');
   assert.equal(values.agents.codex.sandbox, 'workspace-write');
   assert.equal(values.agents.codex.ignore_user_config, false);
   assert.equal(values.agents.glm.max_inline_prompt_chars, 30000);
@@ -79,7 +80,7 @@ test('config: invalid JSON and wrong types fail with the file path', t => {
   fs.writeFileSync(file, '{ nope');
   assert.throws(() => loadConfig({ pluginRoot: repoRoot, env: {}, stateRoot: dir }), e => e.code === 'internal' && e.message.includes(file));
   for (const bad of [{ timeout_sec: 0 }, { stall_timeout_sec: -1 }, { max_rounds: '5' }, { env_keep: 'X' },
-    { git_identity: { name: 'a' } }, { worktrees_root: 5 }, { agents: [] }, []]) {
+    { git_identity: { name: 'a' } }, { worktrees_root: 5 }, { agents: [] }, { worker_launch: 'schtasks' }, []]) {
     fs.writeFileSync(file, JSON.stringify(bad));
     assert.throws(() => loadConfig({ pluginRoot: repoRoot, env: {}, stateRoot: dir }), e => e.code === 'internal' && e.message.includes(file), JSON.stringify(bad));
   }

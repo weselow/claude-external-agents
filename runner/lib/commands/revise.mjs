@@ -20,7 +20,7 @@ function startRound(ctx, task, round, opts) {
     fs.copyFileSync(opts.remarks, path.join(dir, 'remarks.md'));
     if (opts.reset) resetWorktree({ worktree: task.worktree, base_sha: task.base_sha, log });
     if (opts.timeout !== undefined) store.updateTask(task.task_id, { timeout_sec: opts.timeout });
-    const worker_pid = spawnWorker(ctx, task.task_id, round.round);
+    const worker_pid = spawnWorker(ctx, task.task_id, round.round, log);
     log({ event: 'revised', kind: round.kind, reset: Boolean(opts.reset), worker_pid, duration_ms: Date.now() - t0 });
   } catch (e) {
     log({ level: 'error', event: 'revise.failed', code: e.code ?? null, message: e.message, duration_ms: Date.now() - t0 });

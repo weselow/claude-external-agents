@@ -43,6 +43,7 @@ const CHECKS = {
   git_identity: [v => isObject(v) && isStr(v.name) && isStr(v.email), '{"name": "...", "email": "..."}'],
   agents: [isObject, 'an object keyed by agent'],
   notify: [v => v === null || isObject(v), 'null or an object'],
+  worker_launch: [v => ['auto', 'spawn', 'wmi'].includes(v), '"auto", "spawn" or "wmi"'],
 };
 
 function validate(values, file) {
