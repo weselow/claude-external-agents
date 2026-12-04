@@ -75,6 +75,8 @@ docs/plan.md        исходный план эпика «agent-task, верс�
   исполнителе (`runner/adapters/fake.mjs`, `runner/test/fake-cli.mjs`), не на живых Codex и GLM.
 - Новая правка — сначала тест, который падает без неё. `skill.test.mjs` проверяет
   `SKILL.md`: размер, ключи команд, что примеры запускаются как написаны.
+- Тесты `aa-query` лежат отдельно, общий запуск их не берёт:
+  `node --test "tools/model-quality/test/*.test.mjs"`.
 
 ## Нельзя
 - Учётные данные и состояние в репозитории: `state/`, `*.secret`,

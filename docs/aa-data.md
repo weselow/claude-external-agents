@@ -116,3 +116,18 @@ Data API (`https://artificialanalysis.ai/data-api/docs`): REST с базой
 - Число моделей и состав эвалов растут (текущая версия индекса v5.0.2,
   9 эвалов) — при следующем парсинге сверять список полей, а не полагаться
   на этот документ.
+
+## Наши модели: выводы (2026-12-04)
+
+Таблицу по нашим моделям и уровням усилия печатает
+`node tools/model-quality/aa-query.mjs` (строка AA у модели — поле `aa_slug`
+в `config/models.json`). Обновить цифры: сначала
+`node tools/model-quality/aa-extract.mjs tools/model-quality`, затем aa-query.
+Индекс — только ориентир, наши замеры (`docs/model-ratings.md`) главнее.
+
+- GPT-6.2 Sol high 54,8 против max 57,3 при вдвое меньшем времени на задачу —
+  high по умолчанию оправдан. 6.2 Sol high ≈ 6.1 Sol max (54,7) и выше
+  GPT-6 Sol max (44,1).
+- GLM-5.4 max 41,7 — ближе к GPT-6 Sol, чем к GLM-5.3 max (31,6).
+- Замерено: у GLM-5.3 — low (23,1) и max; у GLM-5.4 и GLM-5.3 Flash — только
+  max; у GPT-6 Sol — только max; ultra у Codex нет ни у одной модели.
