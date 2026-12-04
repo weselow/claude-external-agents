@@ -22,6 +22,8 @@ const DEFAULT_TIMEOUT_MS = 120_000;
 // How long a passed check is remembered; AGENT_TASK_LOGIN_CHECK_TTL_MS overrides it, 0 turns the memory off.
 const DEFAULT_TTL_MS = 45 * 60_000;
 const MEMORY_FILE = 'login-check.json';
+// A stopped CLI gets this long to close its output: a process it left may hold it open (CEA-24 R10).
+const STOP_GRACE_MS = 5_000;
 
 function msOf(value, fallback) {
   const ms = Number(value);
@@ -47,9 +49,21 @@ function runCli(adapter, { script, args, cwd, env, limit, model }) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [script, ...args], { cwd, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     const run = { state: {}, actual: null, stopped: null, stderr: '' };
-    const stop = why => { if (!run.stopped) { run.stopped = why; killTree(child.pid) || child.kill(); } };
+    let rest = '', grace = null, done = false;
+    const end = (code, signal) => {
+      if (done) return;
+      done = true; clearTimeout(timer); clearTimeout(grace);
+      if (rest) onLine(rest);
+      resolve({ ...run, code, signal });
+    };
+    // A CLI that does not close its output after the stop is no longer waited for: the check must answer.
+    const stop = why => {
+      if (run.stopped) return;
+      run.stopped = why;
+      killTree(child.pid) || child.kill();
+      grace = setTimeout(() => { child.stdout.destroy(); child.stderr.destroy(); end(child.exitCode, child.signalCode); }, STOP_GRACE_MS);
+    };
     const timer = setTimeout(() => stop('timeout'), limit);
-    let rest = '';
     const onLine = line => {
       const u = line.trim() ? adapter.parseLine(line, run.state) : null;
       if (u?.actual_model && !run.actual) run.actual = u.actual_model;
@@ -57,8 +71,8 @@ function runCli(adapter, { script, args, cwd, env, limit, model }) {
     };
     child.stdout.setEncoding('utf8').on('data', chunk => { const lines = (rest + chunk).split(/\r?\n/); rest = lines.pop(); lines.forEach(onLine); });
     child.stderr.setEncoding('utf8').on('data', chunk => { run.stderr += chunk; });
-    child.on('error', e => { clearTimeout(timer); reject(e); });
-    child.on('close', (code, signal) => { clearTimeout(timer); if (rest) onLine(rest); resolve({ ...run, code, signal }); });
+    child.on('error', e => { done = true; clearTimeout(timer); clearTimeout(grace); reject(e); });
+    child.on('close', end);
   });
 }
 

@@ -881,3 +881,26 @@ test('forgetLogin: a memory file with JSON that is not an object, or no state ro
   assert.doesNotThrow(() => forgetLogin({ stateRoot: undefined, agent: 'glm', model: 'p/m', stderr: s => lines.push(s) }));
   assert.match(lines.join(''), /login check memory/);
 });
+
+// A module of the check whose CLI runs `node -e <code>`; finish gets the stderr file.
+function scriptAdapter(code, onFinish = () => {}) {
+  return { supports: { login_check: true },
+    resolveCli: () => ({ script: '-e', version: null }),
+    envRules: () => ({ strip: [], set: {} }),
+    prepareLaunch: () => ({ args: [code], env: {} }),
+    parseLine: () => null,
+    finish: ctx => { onFinish(ctx); return { status: 'completed', reason: null }; } };
+}
+const checkCtx = (t, env = {}) => ({ env: cleanEnv(env), config: () => ({ agents: {}, env_keep: [] }), stderr: () => {}, stateRoot: () => tmpDir(t) });
+
+// CEA-24 R10: the CLI is gone but a process it left holds its output open — no 'close'; the check still answers.
+test('login check: after the CLI is stopped the check answers within a second limit, even when its output stays open', async t => {
+  const pidFile = path.join(tmpDir(t), 'pid');
+  t.after(() => { try { process.kill(Number(fs.readFileSync(pidFile, 'utf8')), 'SIGKILL'); } catch { /* gone */ } });
+  const code = `const c = require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 25000)'], { detached: true, stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true });
+require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(c.pid)); c.unref();`;
+  const started = Date.now();
+  const r = await checkLogin({ agent: 'fake', adapter: scriptAdapter(code), ctx: checkCtx(t, { AGENT_TASK_LOGIN_CHECK_TIMEOUT_MS: '1000' }), model: 'p/m', effort: null });
+  assert.equal(r.reason, 'timeout');
+  assert.ok(Date.now() - started < 15_000, `answered after ${Date.now() - started} ms`);
+});
