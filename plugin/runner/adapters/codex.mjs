@@ -32,10 +32,15 @@ const MODEL_UNAVAILABLE = /model_not_found|model_not_in_accessible_catalog/;
 // CEA-19: how the sandbox of the CLI says commands of the model cannot start or write (live runs 2026-12-04): a helper_*
 // error code, "setup refresh had errors", or the failed write of its probe file .codex-tool-probe. Other output that only
 // mentions these words (a model reading this module, a test log) must not fail the round, so the output of a command
-// counts only when the command did not run and the line starts with the marker; the CLI's own stderr may prefix its lines.
+// counts only when the command did not run and the line starts with the marker, bare or after the prefix the live CLI writes
+// ("Failed to create unified exec process: helper_…", CEA-19 R4). In stderr Codex also quotes lines of a file a failed
+// apply_patch tried to change (R5), so there a line counts only when it starts with the marker (the probe write after
+// "Output:") or is the router's own line about a refused command.
 const SANDBOX_MARKER = String.raw`(?:helper_[a-z_]*(?:error|failed)\b|setup refresh had errors|Failed to write file .*\.codex-tool-probe)`;
-const SANDBOX_COMMAND_LINE = new RegExp(`^(?:[\\w -]*sandbox[\\w -]*:\\s*)?${SANDBOX_MARKER}`, 'i');
-const SANDBOX_STDERR_LINE = new RegExp(SANDBOX_MARKER);
+const UNIFIED_EXEC = 'Failed to create unified exec process:\\s*';
+const SANDBOX_COMMAND_LINE = new RegExp(`^(?:${UNIFIED_EXEC}|[\\w -]*sandbox[\\w -]*:\\s*)?${SANDBOX_MARKER}`, 'i');
+const SANDBOX_STDERR_LINE = new RegExp(
+  `^(?:\\S+\\s+ERROR codex_core::tools::router: error=exec_command failed: .*?${UNIFIED_EXEC})?${SANDBOX_MARKER}`);
 const SANDBOX_LINE_MAX = 300;
 // A failure reason that names the cause is not overwritten by the plainer turn.failed that follows it.
 const STICKY = new Set(['model_unavailable', 'sandbox_setup']);

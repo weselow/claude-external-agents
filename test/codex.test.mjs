@@ -314,12 +314,17 @@ test('check 26, codex finish: model_unavailable whatever the exit code; any othe
 });
 
 // CEA-13, check 28: ~/.codex/.sandbox-bin owned by Administrators, no command of the model starts (live run 2026-12-04).
+// CEA-19 R4: aggregated_output as the live CLI wrote it (LIVE-CODEX-2/r1, the user name replaced).
+const LIVE_LOCK = 'Failed to create unified exec process: helper_sandbox_lock_failed: lock sandbox bin dir C:\\Users\\u\\.codex\\.sandbox-bin failed: '
+  + 'SetNamedSecurityInfoW sandbox dir failed: 5';
+// zap-13/r1 and zap-13c/r1.
+const LIVE_REFRESH = 'Failed to create unified exec process: helper_unknown_error: setup refresh had errors';
 const lockFailed = (item = {}) => ({ print: { type: 'item.completed', item: { id: 'item_1', type: 'command_execution', command: 'pwsh -c ls', exit_code: -1,
-  aggregated_output: 'helper_sandbox_lock_failed: SetNamedSecurityInfoW failed: 5', status: 'failed', ...item } } });
+  aggregated_output: LIVE_LOCK, status: 'failed', ...item } } });
 
 // CEA-19: the lines by which the sandbox of the CLI says it cannot start or write (live run of docs-rentgen 2026-12-04).
 // CEA-19 R1: only the form the CLI writes them in, at the start of a line of a command the sandbox did not run.
-const SANDBOX_LINES = ['helper_sandbox_lock_failed: SetNamedSecurityInfoW failed: 5', 'helper_unknown_error: setup refresh had errors',
+const SANDBOX_LINES = [LIVE_LOCK, LIVE_REFRESH, 'helper_sandbox_lock_failed: SetNamedSecurityInfoW failed: 5', 'helper_unknown_error: setup refresh had errors',
   'setup refresh had errors', 'Failed to write file M:\\repos\\x\\.worktrees\\bd-1\\.codex-tool-probe'];
 
 test('check 28, codex parseLine: each sandbox failure line in the output of a command fails the round as sandbox_setup, with the doctor hint', () => {
@@ -363,14 +368,34 @@ test('CEA-19 R1, codex parseLine: the words of a sandbox failure in real output 
   assert.equal(codex.parseLine(line(ran), {}), null, 'a command that ran is not refused by the sandbox, whatever it printed');
 });
 
+// CEA-19 R4, R5: stderr.log as the live CLI wrote it — the router line of a refused command (LIVE-CODEX-2/r1, zap-13/r1), and the
+// output of the probe write after "Output:" (zap-13/r1).
+const routerLine = text => `2026-12-04T19:04:25.556833Z ERROR codex_core::tools::router: error=exec_command failed: CreateProcess { message: `
+  + `"Rejected(\\"${text}\\")" }`;
+const STDERR_SANDBOX = [routerLine(LIVE_LOCK), routerLine(LIVE_REFRESH),
+  '2026-12-04T19:04:46.512839Z ERROR codex_core::tools::router: error=Exit code: 1\nWall time: 1.8 seconds\nOutput:\n'
+  + 'Failed to write file M:\\repos\\x\\.worktrees\\bd-1\\.codex-tool-probe\n'];
+
 test('check 28, codex finish: a sandbox failure line in stderr is failed/sandbox_setup even at exit 0', t => {
-  for (const text of SANDBOX_LINES) {
-    const o = finishWith(t, { lines: [ev.thread(), ev.message(reportJson()), ev.completed()], stderr: `2026-12-04T10:00:00Z ERROR codex_core: ${text}\n` });
+  for (const text of STDERR_SANDBOX) {
+    const o = finishWith(t, { lines: [ev.thread(), ev.message(reportJson()), ev.completed()], stderr: `${text}\n` });
     assert.deepEqual([o.status, o.reason], ['failed', 'sandbox_setup'], text);
     assert.match(o.message, /doctor --agent codex/);
   }
   const plain = finishWith(t, { lines: [ev.thread(), ev.message(reportJson()), ev.completed()], stderr: 'warn: Failed to write file cache.json\n' });
   assert.equal(plain.status, 'completed', 'a write failure of another file is no sandbox failure');
+});
+
+// CEA-19 R5: a failed apply_patch quotes the lines of the patched file in stderr (zap-13d/r1, the text of codex.exe).
+test('CEA-19 R5, codex finish: stderr quoting the lines of a patched file with the same words is no sandbox failure', t => {
+  const quote = '2026-12-04T19:15:06.775913Z ERROR codex_core::tools::router: error=apply_patch verification failed: Failed to find expected lines in '
+    + 'M:\\repos\\x\\plugin\\runner\\adapters\\codex.mjs:\n';
+  const quoted = [...OWN_SOURCES, '// error code, "setup refresh had errors", or the failed write',
+    `  '${LIVE_REFRESH}',`, `const x = '${routerLine(LIVE_LOCK)}';`];
+  for (const lines of quoted) {
+    const o = finishWith(t, { lines: [ev.thread(), ev.message(reportJson()), ev.completed()], stderr: quote + lines + '\n' });
+    assert.equal(o.status, 'completed', lines.slice(0, 80));
+  }
 });
 
 test('check 28, codex parseLine: the same words in a command line or in the model\'s own text are no warning', () => {
