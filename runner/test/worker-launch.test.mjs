@@ -7,7 +7,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { mergeConfig, readJsonFile } from '../lib/config.mjs';
-import { isAlive, killTree, launchMethod, spawnDetached } from '../lib/proc.mjs';
+import { isAlive, killTree, launchMethod, LaunchUnconfirmed, spawnDetached } from '../lib/proc.mjs';
 import { openStore } from '../lib/store.mjs';
 import { REPORT } from './fixtures.mjs';
 import { cleanEnv, pluginCopy, repoRoot, runCli, tmpDir, tmpRepo, until } from './helpers.mjs';
@@ -46,8 +46,9 @@ function setup(t, { config = {}, waitMs }) {
   const plugin = pluginCopy(t, { models: MODELS, config: mergeConfig(DEFAULTS,
     mergeConfig({ worktrees_root: path.join(dir, 'wt'), agents: { fake: { script: FAKE_CLI } } }, config)) });
   const repo = tmpRepo(t);
-  const files = { statement: path.join(dir, 'statement.md'), scenario: path.join(dir, 'scenario.json'), record: path.join(dir, 'record.jsonl') };
+  const files = { statement: path.join(dir, 'statement.md'), remarks: path.join(dir, 'remarks.md'), scenario: path.join(dir, 'scenario.json'), record: path.join(dir, 'record.jsonl') };
   fs.writeFileSync(files.statement, 'Сделай файл.\n');
+  fs.writeFileSync(files.remarks, 'Поправь.\n');
   fs.writeFileSync(files.scenario, JSON.stringify({ record: files.record, steps: [
     { print: { type: 'session', id: 'sess-23' } }, { print: { type: 'model', id: MODEL } }, { sleep: waitMs },
     { write: { path: 'a.txt', content: 'a\n' } }, { print: { type: 'result', text: reportText, usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0 } } },
@@ -57,6 +58,7 @@ function setup(t, { config = {}, waitMs }) {
   return {
     state, repo, files, env, plugin, submitArgs,
     row: () => withStore(state, st => st.getRound(ID, 1)),
+    row2: () => withStore(state, st => st.getRound(ID, 2)),
     cli: args => runCli(args, { entry: plugin.entry, env, cwd: repo }),
     records: () => (fs.existsSync(files.record) ? fs.readFileSync(files.record, 'utf8').trim().split('\n') : []),
   };
@@ -127,6 +129,44 @@ test('worker_launch wmi, set explicitly: a failed launch fails the submit, the t
   assert.match(r.json.error.message, /wmi launch fails/);
   const task = withStore(s.state, st => st.getTask(ID));
   assert.deepEqual([task.state, task.reason], ['failed', 'prepare']);
+});
+
+test('worker_launch wmi, set explicitly: a failed launch of revise leaves the round failed/prepare and the task open', onlyWindows, t => {
+  const s = setup(t, { waitMs: 0, config: { worker_launch: 'wmi' } });
+  const first = s.cli(s.submitArgs);
+  assert.equal(first.code, 0, first.stderr + first.stdout);
+  const r = runCli(['revise', ID, '--round', '1', '--request-id', 'rv-1', '--remarks', s.files.remarks],
+    { entry: s.plugin.entry, env: { ...s.env, AGENT_TASK_TEST_LAUNCH_FAIL: 'wmi' }, cwd: s.repo });
+  assert.notEqual(r.code, 0, r.stdout);
+  assert.match(r.json.error.message, /wmi launch fails/);
+  assert.deepEqual([s.row2().status, s.row2().reason], ['failed', 'prepare']);
+  assert.equal(withStore(s.state, st => st.getTask(ID)).state, 'open', 'the task stays open for another revise');
+  assert.equal(s.records().length, 1, 'no second CLI run');
+});
+
+test('worker_launch auto: no answer from WMI in time — no fallback, the round stays with the worker WMI may have started', onlyWindows, async t => {
+  // The PowerShell side creates the process, then answers late: the call times out although the worker exists.
+  const s = setup(t, { waitMs: 12_000 });
+  const r = runCli(s.submitArgs.filter(a => a !== '--wait'), { entry: s.plugin.entry, cwd: s.repo,
+    env: { ...s.env, AGENT_TASK_TEST_WMI_TIMEOUT_MS: '8000', AGENT_TASK_TEST_WMI_DELAY_MS: '60000' } });
+  assert.equal(r.code, 0, r.stderr + r.stdout);
+  assert.doesNotMatch(r.stderr, /started as a child process/);
+  const log = fs.readFileSync(path.join(s.state, 'tasks', ID, 'runner.log'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+  assert.equal(log.find(e => e.event === 'worker.launch_unconfirmed')?.level, 'warn');
+  assert.equal(log.find(e => e.event === 'worker.launch_fallback'), undefined, 'a second worker must not be started');
+  const w = s.cli(['result', ID, '--wait']);
+  assert.equal(w.json.round.status, 'completed', JSON.stringify(w.json.round));
+  assert.equal(s.records().length, 1, 'the CLI ran once');
+});
+
+test('worker_launch wmi: an error of the PowerShell side comes back readable when the console is OEM, not UTF-8', onlyWindows, t => {
+  const text = 'сбой запуска: проверка кодировки';
+  // The hook makes the PowerShell console start in cp866, as a new console does on a Russian Windows without UTF-8 mode.
+  const was = process.env.AGENT_TASK_TEST_WMI_CODEPAGE;
+  process.env.AGENT_TASK_TEST_WMI_CODEPAGE = '866';
+  t.after(() => { if (was === undefined) delete process.env.AGENT_TASK_TEST_WMI_CODEPAGE; else process.env.AGENT_TASK_TEST_WMI_CODEPAGE = was; });
+  assert.throws(() => spawnDetached('x.mjs', [], { env: { AGENT_TASK_TEST_WMI_FAIL_TEXT: text }, method: 'wmi' }),
+    e => e.message.includes(text) && !(e instanceof LaunchUnconfirmed));
 });
 
 test('worker_launch: auto is wmi on Windows and spawn elsewhere; explicit values stay', () => {

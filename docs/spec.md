@@ -352,11 +352,22 @@ agent-task revise <task_id> --round <N> --request-id <id> --remarks <файл>
   команды. Окружение передаётся целиком: `Win32_ProcessStartup.EnvironmentVariables`
   заменяет окружение пользователя по умолчанию. Окно скрыто (`ShowWindow` 0),
   pid возвращается сразу.
-- `auto` (по умолчанию) — `wmi` на Windows, `spawn` на других ОС. Не
-  сработал `wmi` — `auto` запускает `spawn` с предупреждением
-  `worker.launch_fallback` в `runner.log` команды и в stderr. Явный `wmi` —
-  ошибка запуска: `submit` откатывается (задача `failed`, `prepare`), раунд
-  `revise` — `failed`, `prepare`.
+- `auto` (по умолчанию) — `wmi` на Windows, `spawn` на других ОС. `wmi`
+  явно отказал (PowerShell не запустился или закончился ошибкой, в том числе
+  `ReturnValue` не 0, — процесса нет) — `auto` запускает `spawn` с
+  предупреждением `worker.launch_fallback` в `runner.log` команды и в stderr.
+  Явный `wmi` — ошибка запуска: `submit` откатывается (задача `failed`,
+  `prepare`), раунд `revise` — `failed`, `prepare`.
+- `wmi` не ответил в срок (30 с) или оборвался без кода выхода — неизвестно,
+  создан ли процесс. Второй worker не запускается ни при `auto`, ни при
+  явном `wmi` (два worker на один раунд запустили бы исполнителя дважды):
+  предупреждение `worker.launch_unconfirmed` в журнале и в stderr, команда
+  отвечает как обычно, `worker_pid` раунда пуст, раунд остаётся `queued`. Если
+  worker жив, он сам помечает раунд `running` и пишет свой pid (шаг 1 ниже);
+  если нет — сверка (раздел 12) по `created_at` объявит раунд `lost_process`.
+
+Сообщения об ошибках PowerShell приходят в UTF-8 независимо от кодовой страницы
+консоли (команда сама ставит `[Console]::OutputEncoding`).
 
 Запустившая команда (`submit`, `revise`) сразу пишет pid в раунд
 (`worker_pid`): сверка (раздел 12) не примет свежий раунд `queued` за пропавший.

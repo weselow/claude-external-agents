@@ -13,6 +13,14 @@ const PROBE_TIMEOUT_MS = 15_000;
 const WMI_TIMEOUT_MS = 30_000;
 const METHODS = ['spawn', 'wmi'];
 
+/**
+ * A launch that ended without an answer: the process may exist (the WMI call timed out after Win32_Process.Create).
+ * Nothing may be started in its place: two workers would run the agent twice (section 5).
+ */
+export class LaunchUnconfirmed extends RunnerError {
+  constructor(message) { super('internal', message); this.name = 'LaunchUnconfirmed'; }
+}
+
 const validPid = pid => Number.isSafeInteger(pid) && pid > 0;
 
 /**
@@ -44,26 +52,42 @@ export function quoteWindowsArg(arg) {
 // console window is hidden (ShowWindow 0). Input: base64 of UTF-8 JSON {command, cwd, env: ["NAME=value"]} on stdin,
 // so no value ever meets a command line parser. Output: the pid.
 const WMI_CREATE = `$ErrorActionPreference = 'Stop'
-$p = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd().Trim())) | ConvertFrom-Json
-$si = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0; EnvironmentVariables = [string[]]$p.env }
-$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $p.command; CurrentDirectory = $p.cwd; ProcessStartupInformation = $si }
-if ($r.ReturnValue -ne 0) { [Console]::Error.WriteLine("Win32_Process.Create returned $($r.ReturnValue)"); exit 1 }
-[Console]::Out.Write($r.ProcessId)`;
+$ProgressPreference = 'SilentlyContinue'
+if ($env:AGENT_TASK_TEST_WMI_CODEPAGE) { [Console]::OutputEncoding = [Text.Encoding]::GetEncoding([int]$env:AGENT_TASK_TEST_WMI_CODEPAGE) }
+[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
+try {
+  $p = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd().Trim())) | ConvertFrom-Json
+  if ($p.test_fail) { throw $p.test_fail }
+  $si = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0; EnvironmentVariables = [string[]]$p.env }
+  $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $p.command; CurrentDirectory = $p.cwd; ProcessStartupInformation = $si }
+  if ($r.ReturnValue -ne 0) { throw "Win32_Process.Create returned $($r.ReturnValue)" }
+  if ($p.test_delay_ms) { Start-Sleep -Milliseconds $p.test_delay_ms }
+  [Console]::Out.Write($r.ProcessId)
+} catch {
+  [Console]::Error.WriteLine($_.Exception.Message)
+  exit 1
+}`;
 const WMI_CREATE_ENCODED = Buffer.from(WMI_CREATE, 'utf16le').toString('base64');
+
+// Tests make the PowerShell side fail with a given text, or answer late (after the process exists), to reach the
+// error and timeout paths below.
+const testHooks = env => ({ test_fail: env.AGENT_TASK_TEST_WMI_FAIL_TEXT, test_delay_ms: Number(env.AGENT_TASK_TEST_WMI_DELAY_MS) || undefined });
 
 function createViaWmi(script, args, { env, cwd }) {
   const command = [process.execPath, script, ...args].map(quoteWindowsArg).join(' ');
   // Names starting with "=" are the per-drive current directories of cmd, not variables.
   const vars = Object.entries(env).filter(([k, v]) => v !== undefined && !k.startsWith('=')).map(([k, v]) => `${k}=${v}`);
-  const input = Buffer.from(JSON.stringify({ command, cwd: path.resolve(cwd ?? '.'), env: vars }), 'utf8').toString('base64');
+  const input = Buffer.from(JSON.stringify({ command, cwd: path.resolve(cwd ?? '.'), env: vars, ...testHooks(env) }), 'utf8').toString('base64');
   const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', WMI_CREATE_ENCODED],
-    { input, encoding: 'utf8', windowsHide: true, timeout: WMI_TIMEOUT_MS });
-  if (r.error) throw new RunnerError('internal', `cannot start ${script} via WMI: ${r.error.message}`);
-  const pid = Number(r.stdout.trim());
-  if (r.status !== 0 || !validPid(pid)) {
-    throw new RunnerError('internal', `cannot start ${script} via WMI (exit ${r.status}): ${(r.stderr || r.stdout).trim().slice(-500)}`);
-  }
-  return pid;
+    { input, encoding: 'utf8', windowsHide: true, timeout: Number(env.AGENT_TASK_TEST_WMI_TIMEOUT_MS) || WMI_TIMEOUT_MS });
+  const pid = Number(r.stdout?.trim());
+  if (r.status === 0 && validPid(pid)) return pid;
+  const what = r.error ? r.error.message : `exit ${r.status}${r.signal ? `, signal ${r.signal}` : ''}: ${(r.stderr || r.stdout).trim().slice(-500)}`;
+  // Refused for sure: PowerShell did not start, or ended with an error (ReturnValue not 0 included) without a pid.
+  // Anything else (no answer in time, killed, exit 0 without a pid) may have come after the process was created.
+  const refused = r.error ? r.error.code !== 'ETIMEDOUT' : r.status !== null && r.status !== 0;
+  const message = `cannot start ${script} via WMI (${what})`;
+  throw refused ? new RunnerError('internal', message) : new LaunchUnconfirmed(message);
 }
 
 /**
