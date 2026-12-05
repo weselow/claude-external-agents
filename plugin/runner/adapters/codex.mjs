@@ -201,12 +201,13 @@ function repoFolders(repo) {
 }
 
 // R5: the main copy holds the work trees of tasks (.worktrees/<name>) and their git dirs (.git/worktrees/<name>):
-// failures there belong to those work trees, not to repo. A work tree that holds repo (the main copy, for a task) is not foreign.
+// failures there belong to those work trees, not to repo. A work tree that holds repo (the main copy, for a task) is not foreign,
+// nor one that holds the git dir of repo (git lists .git/modules/<name> for a submodule, <name>.git for a bare repository).
 function otherWorktrees(git, top, gitDir, common) {
   const r = git('worktree', 'list', '--porcelain');
   const tops = r.status === 0 ? r.stdout.split(/\r?\n/).filter(l => l.startsWith('worktree ')).map(l => path.resolve(l.slice(9))) : [];
   const gitDirs = path.join(common, 'worktrees');
-  return [...tops.filter(p => !within(top, p)), ...(within(gitDir, gitDirs) ? [] : [gitDirs])];
+  return [...tops.filter(p => !within(top, p) && !within(gitDir, p)), ...(within(gitDir, gitDirs) ? [] : [gitDirs])];
 }
 
 // R1: a round running beside the probe writes its own "ACE failed on" lines to the same log, and the lines carry no process

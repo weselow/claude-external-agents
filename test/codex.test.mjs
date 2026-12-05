@@ -250,6 +250,31 @@ test('CEA-20 R5, codex doctor --repo on the main copy: folders of its work trees
   assert.ok(check.detail.includes(`icacls "${main}" /grant "BOX\\me:(OI)(CI)(M,WDAC)"`), check.detail);
 });
 
+// R1 (round 2): git names the folder that holds the git dir of a submodule (.git/modules/<name>) or of a work tree of a bare
+// repository (<name>.git) in "worktree list": that folder is not foreign, failures on the git dir stay in the list.
+test('CEA-26 R1, codex doctor --repo on a work tree of a bare repository: failures on its git dir are named', WINDOWS, t => {
+  const bare = path.join(tmpDir(t), 'b.git');
+  git(tmpRepo(t), 'clone', '-q', '--bare', '.', bare);
+  const repo = path.join(path.dirname(bare), 'bw');
+  git(bare, 'worktree', 'add', '-q', repo);
+  const gitdir = path.join(bare, 'worktrees', 'bw');
+  const log = [`deny ACE failed on ${gitdir}: open deny ACL target for update`];
+  const check = repoCheck(t, { sandbox: { text: SETUP_FAILED, exit: 1, log } }, repo, { CODEX_HOME: tmpDir(t) });
+  assert.equal(check.ok, false);
+  assert.ok(check.detail.includes(gitdir), check.detail);
+});
+
+test('CEA-26 R1, codex doctor --repo on a submodule: failures on its git dir are named', WINDOWS, t => {
+  const main = tmpRepo(t);
+  git(main, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', tmpRepo(t), 's');
+  const repo = path.join(main, 's');
+  const gitdir = path.join(main, '.git', 'modules', 's');
+  const log = [`deny ACE failed on ${gitdir}: open deny ACL target for update`];
+  const check = repoCheck(t, { sandbox: { text: SETUP_FAILED, exit: 1, log } }, repo, { CODEX_HOME: tmpDir(t) });
+  assert.equal(check.ok, false);
+  assert.ok(check.detail.includes(gitdir), check.detail);
+});
+
 // R4: a folder inside the repository — git gives the common dir relative to it ("../.git"); the root is still found.
 test('CEA-20 R4, codex doctor --repo on a subfolder: the root of the repository is the folder of its .git', WINDOWS, t => {
   const { main, repo } = worktreeRepo(t);
