@@ -260,6 +260,7 @@ async function execute(r) {
   const prompt = writePrompt(r);
   const plan = await r.adapter.prepareLaunch(launchContext(r, cfg, cli, env, prompt));
   r.cleanupFiles = plan.cleanup ?? [];
+  r.readOnly = plan.read_only === true;
   recordCleanup(r);
   await launch(r, cli, plan, { ...env, ...plan.env }, prompt);
 }
@@ -454,6 +455,8 @@ function onLine(r, child, rawLine) {
   if (u?.usage) r.live.usage = u.usage;
   if (u?.final_text != null) r.live.final_text = u.final_text;
   if (u?.warnings?.length) r.warnings.push(...u.warnings);
+  // Not in FORCED: the module's finish keeps the outcome it saw (state), the stop only saves the rest of the turn.
+  if (u?.stop) stopCli(r, child, u.outcome?.reason ?? 'module', u.outcome?.message ?? null);
   if (Object.keys(fields).length) r.store.updateRound(r.task.task_id, r.round.round, fields);
 }
 
@@ -572,6 +575,18 @@ function addWarnings(r, o) {
   }
 }
 
+/** CEA-19: a completed round whose executor gave up, or that changed no file, is no work to review (nextAction). */
+function workWarnings(r, o, snap, report) {
+  if (o.status !== 'completed') return;
+  if (report.json?.status === 'blocked') {
+    r.warnings.push({ code: 'executor_blocked', message: `the executor reported blocked: ${report.json.summary ?? ''}`.trim() });
+  }
+  if (r.readOnly) return; // a read-only launch changes no file by design
+  let size = null;
+  try { size = snap.diff ? fs.statSync(snap.diff.round_patch_path).size : null; } catch { /* no round patch: diff failed, snapshot_failed says so */ }
+  if (size === 0) r.warnings.push({ code: 'no_changes', message: `round ${r.round.round} changed no file in the worktree` });
+}
+
 /**
  * Snapshot and diff at any outcome, then verify, report files, result.json (atomic) and, in one
  * transaction, the final status with its event (section 5, steps 9-10). Returns the final status.
@@ -595,6 +610,7 @@ async function conclude(r, { verify }) {
     Object.assign(o, { status: closed.status, reason: closed.reason });
     snap.sha = closed.snapshot_sha ?? snap.sha;
   }
+  workWarnings(r, o, snap, report);
   const res = buildResult(r, o, snap, report);
   writeAtomic(res.paths.result, JSON.stringify(res, null, 2) + '\n');
   return finishFromResult(r.ctx, r.store, r.task, res, r.log);

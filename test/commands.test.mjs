@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { tmpDir, tmpRepo, pluginCopy, pluginRoot, runCli, git } from './helpers.mjs';
+import { tmpDir, tmpRepo, pluginCopy, pluginRoot, repoRoot, runCli, git } from './helpers.mjs';
 
 const MODELS = {
   codex: { default: 'gpt-test', models: [{ id: 'gpt-test', aliases: [], reasoning_levels: ['low', 'high'], default_level: 'high', enabled: true }] },
@@ -131,6 +131,22 @@ test('doctor --agent fake: bad_args for users; with AGENT_TASK_TEST_ADAPTERS=1 o
   assert.equal(runCli(['doctor', '--agent', 'fake'], { env }).json.error.code, 'bad_args');
   const r = runCli(['doctor', '--agent', 'fake'], { env: { ...env, AGENT_TASK_TEST_ADAPTERS: '1' } });
   assert.deepEqual(r.json.checks.filter(c => c.name.startsWith('fake')).map(c => c.name), ['fake: cli']);
+});
+
+// CEA-20: --repo reaches the module: codex probes its sandbox in that folder; a folder that is not there is bad_args.
+test('doctor --agent codex --repo: the module gets the folder; a missing folder is bad_args', t => {
+  const dir = tmpDir(t);
+  const scenario = path.join(dir, 'scenario.json');
+  fs.writeFileSync(scenario, '{}');
+  const env = { AGENT_TASK_STATE_DIR: path.join(dir, 's'), CODEX_CLI_PATH: path.join(repoRoot, 'test', 'fake-codex.mjs'), AGENT_FAKE_SCENARIO: scenario };
+  const r = runCli(['doctor', '--agent', 'codex', '--repo', dir], { env });
+  assert.equal(r.code, 0, r.stderr);
+  const check = r.json.checks.find(c => c.name === 'codex: sandbox_repo');
+  assert.ok(check, JSON.stringify(r.json.checks));
+  assert.equal(check.ok, true, check.detail);
+  const missing = runCli(['doctor', '--agent', 'codex', '--repo', path.join(dir, 'nope')], { env });
+  assert.equal(missing.code, 2);
+  assert.equal(missing.json.error.code, 'bad_args');
 });
 
 test('doctor --agent glm: only that module; a broken user config is a failed check, not a crash', t => {

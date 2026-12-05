@@ -603,7 +603,9 @@ test('glm check 11: two parallel tasks in one repository with different models �
 test('glm check 22: the CLI runs another model — the round stops at once, failed with model_mismatch', t => {
   const s = setup(t);
   s.addTask('CEA-M', { statement: 'x' });
-  s.scenario('CEA-M', [ev.title(), ev.model(PROVIDER, 'GLM-5.3-Flash'), { sleep: 30000 }, ev.completed(), ev.result(reportBlock())]);
+  // The CLI would sleep past the round timeout (60 s): a round that ends before it has stopped the CLI. No tight
+  // bound on the elapsed time — a loaded machine (the full parallel run) only makes the round slower.
+  s.scenario('CEA-M', [ev.title(), ev.model(PROVIDER, 'GLM-5.3-Flash'), { sleep: 120_000 }, ev.completed(), ev.result(reportBlock())]);
   const started = Date.now();
   s.worker('CEA-M', s.open('CEA-M'));
   const res = s.result('CEA-M', 1);
@@ -611,7 +613,9 @@ test('glm check 22: the CLI runs another model — the round stops at once, fail
   assert.equal(res.actual_model, FLASH);
   assert.match(res.message, /GLM-5\.3-Flash/);
   assert.doesNotMatch(res.message, /login-key/, 'the same provider: not a login matter');
-  assert.ok(Date.now() - started < 25_000, 'the CLI is stopped, not waited for');
+  assert.ok(Date.now() - started < 60_000, 'the CLI is stopped, not waited for');
+  const { cli_pid } = s.store.lastRound('CEA-M');
+  assert.ok(cli_pid && !isAlive(cli_pid), 'the CLI process is gone');
 });
 
 // CEA-24 R12: with a dead Z.ai login ZCode runs another provider; the round says how to sign in.

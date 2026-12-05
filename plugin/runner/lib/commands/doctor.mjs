@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { agentNames, assertAgent, loadAdapter, resolveModel } from '../agents.mjs';
 import { loadConfig } from '../config.mjs';
+import { fail } from '../errors.mjs';
 import { checkLogin } from '../login-check.mjs';
 
 const MIN_NODE = [22, 13];
@@ -65,12 +66,14 @@ async function liveLogin(name, adapter, ctx) {
 }
 
 // The module's own checks, prefixed with its name; a module that cannot run doctor is one failed check.
-async function agentChecks(name, ctx, live) {
+// repo (CEA-20): a module may probe it as the folder of a task (codex: its sandbox there).
+// live (CEA-21): doctor --agent <a> adds the live login check.
+async function agentChecks(name, ctx, { live = false, repo } = {}) {
   let settings = {};
   try { settings = ctx.config().agents?.[name] ?? {}; } catch { /* reported by the "config" check */ }
   try {
     const adapter = await loadAdapter(name, ctx.env);
-    const list = await adapter.doctor({ settings, env: ctx.env });
+    const list = await adapter.doctor({ settings, env: ctx.env, ...(repo === undefined ? {} : { repo }) });
     const checks = list.map(c => ({ name: `${name}: ${c.name}`, ok: c.ok === true, detail: String(c.detail ?? '') }));
     return live ? [...checks, ...await liveLogin(name, adapter, ctx)] : checks;
   } catch (e) {
@@ -80,6 +83,7 @@ async function agentChecks(name, ctx, live) {
 
 export async function run(opts, ctx) {
   if (opts.agent !== undefined) assertAgent(opts.agent, ctx.env);
+  if (opts.repo !== undefined && !fs.statSync(opts.repo, { throwIfNoEntry: false })?.isDirectory()) fail('bad_args', `--repo is not a folder: ${opts.repo}`);
   const checks = [
     await check('node', nodeVersion),
     await check('sqlite', sqliteVersion),
@@ -88,6 +92,6 @@ export async function run(opts, ctx) {
     await check('config', () => config(ctx)),
     await check('models', () => models(ctx)),
   ];
-  for (const name of opts.agent !== undefined ? [opts.agent] : agentNames(ctx.env)) checks.push(...await agentChecks(name, ctx, opts.agent !== undefined));
+  for (const name of opts.agent !== undefined ? [opts.agent] : agentNames(ctx.env)) checks.push(...await agentChecks(name, ctx, { live: opts.agent !== undefined, repo: opts.repo }));
   return { healthy: checks.every(c => c.ok), checks };
 }
