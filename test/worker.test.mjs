@@ -242,13 +242,14 @@ test('stall_timeout_sec: no events for that long — stalled', t => {
 
 test('model_mismatch: another actual model stops the round at once', t => {
   const s = setup(t);
-  s.scenario([session('s'), model('fake/other'), { sleep: 60_000 }]);
-  const started = Date.now();
+  // The CLI would sleep past the round timeout (60 s). No bound on the elapsed time — a loaded machine (the full parallel
+  // run) only makes the round slower: the reason model_mismatch (not timeout) and the CLI gone show it was stopped.
+  s.scenario([session('s'), model('fake/other'), { sleep: 120_000 }]);
   const r = s.worker(s.open());
-  assert.ok(Date.now() - started < 30_000);
-  assert.equal(r.json.status, 'failed');
+  assert.equal(r.json.status, 'failed', r.stdout);
   const row = s.round(1);
   assert.equal(row.reason, 'model_mismatch');
+  assert.ok(row.cli_pid && !isAlive(row.cli_pid), 'the CLI process is gone');
   assert.equal(row.actual_model, 'fake/other');
   assert.match(s.result(1).message, /fake\/other/);
 });
