@@ -9,7 +9,7 @@ import * as glm from '../plugin/runner/adapters/glm.mjs';
 import { windowsCommandLineLength, WINDOWS_COMMAND_LINE_MAX } from '../plugin/runner/adapters/common.mjs';
 import { loadModels, resolveModel } from '../plugin/runner/lib/agents.mjs';
 import { mergeConfig, readJsonFile } from '../plugin/runner/lib/config.mjs';
-import { checkLogin } from '../plugin/runner/lib/login-check.mjs';
+import { checkLogin, forgetLogin } from '../plugin/runner/lib/login-check.mjs';
 import { isAlive, killTree } from '../plugin/runner/lib/proc.mjs';
 import { openStore } from '../plugin/runner/lib/store.mjs';
 import { NASTY, NASTY_NORMALIZED, REPORT } from './fixtures.mjs';
@@ -22,6 +22,8 @@ const ZCLI_LOGIN = `"${ZCLI}" login-key`;
 // PowerShell runs a quoted path only after the call operator "&" (CEA-22); cmd and Git Bash take it as it is.
 const ZCLI_LOGIN_PS = `PowerShell: & "${ZCLI}" login-key`;
 const ZCLI_LOGIN_CMD = `cmd or Git Bash: "${ZCLI}" login-key`;
+// A line per shell, so each can be copied whole (CEA-24 R3).
+const hasHintLines = text => { const lines = text.split('\n').map(l => l.trim()); return lines.includes(ZCLI_LOGIN_PS) && lines.includes(ZCLI_LOGIN_CMD); };
 const DEFAULTS = readJsonFile(path.join(pluginRoot, 'config', 'config.json'));
 const SHIPPED_MODELS = loadModels(path.join(pluginRoot, 'config', 'models.json'));
 const PROVIDER = 'account:zai-individual-coding-plan';
@@ -174,7 +176,7 @@ test('glm doctor: no login files, no configs, no CLI — failed checks naming th
   assert.equal(c.cli.ok, false);
   assert.equal(c.login.ok, false);
   assert.ok(c.login.detail.includes(z.credentials));
-  assert.ok(c.login.detail.includes(ZCLI_LOGIN_PS) && c.login.detail.includes(ZCLI_LOGIN_CMD), c.login.detail);
+  assert.ok(hasHintLines(c.login.detail), c.login.detail);
   assert.equal(c.personal_config.ok, false);
   assert.equal(c.builtin_config.ok, false);
   const broken = zcodeHome(t, { personal: '{ nope' });
@@ -379,7 +381,7 @@ test('check 27, glm finish: project_token_login_failed in stderr is failed/login
   assert.deepEqual([o.status, o.reason, o.session_id], ['failed', 'login_required', SESSION]);
   assert.ok(o.message.includes(LOGIN_ERROR), 'the CLI text stays: ' + o.message);
   assert.ok(o.message.includes(ZCLI_LOGIN), 'the quoted absolute path of the shipped zcli: ' + o.message);
-  assert.ok(o.message.includes(ZCLI_LOGIN_PS) && o.message.includes(ZCLI_LOGIN_CMD), 'a form for each shell: ' + o.message);
+  assert.ok(hasHintLines(o.message), 'a line for each shell: ' + o.message);
 });
 
 test('check 27, glm finish: the same code in a turn.failed event is login_required, with any exit code', t => {
@@ -609,8 +611,22 @@ test('glm check 22: the CLI runs another model — the round stops at once, fail
   assert.deepEqual([res.status, res.reason], ['failed', 'model_mismatch']);
   assert.equal(res.actual_model, FLASH);
   assert.match(res.message, /GLM-5\.3-Flash/);
+  assert.doesNotMatch(res.message, /login-key/, 'the same provider: not a login matter');
   const { cli_pid } = s.store.lastRound('CEA-M');
   assert.ok(cli_pid && !isAlive(cli_pid), 'the CLI process is gone');
+});
+
+// CEA-24 R12: with a dead Z.ai login ZCode runs another provider; the round says how to sign in.
+test('glm check 22: the CLI runs another provider — model_mismatch with the way to sign in', t => {
+  const s = setup(t);
+  s.addTask('CEA-D', { statement: 'x' });
+  s.scenario('CEA-D', [ev.title(), ev.model('deepseek', 'deepseek-flash'), { sleep: 30000 }]);
+  s.worker('CEA-D', s.open('CEA-D'));
+  const res = s.result('CEA-D', 1);
+  assert.deepEqual([res.status, res.reason], ['failed', 'model_mismatch']);
+  assert.match(res.message, /ZCode switched to deepseek \(deepseek\/deepseek-flash\)/);
+  assert.match(res.message, /^\s*PowerShell: & ".*zcli\.cmd" login-key$/m, 'the plugin copy of setup: its own path');
+  assert.match(res.message, /^\s*cmd or Git Bash: ".*zcli\.cmd" login-key$/m);
 });
 
 test('glm through the worker: a failing CLI is failed/cli_error with its Error: line, info lines left out', t => {
@@ -805,6 +821,32 @@ test('glm doctor --agent glm: login_live fails when the CLI answers with another
   assert.match(c.detail, /^login_required: ZCode switched to deepseek/);
 });
 
+// CEA-24 R15, R16: another model of the same provider is no login matter, but the round would stop at once on it:
+// submit refuses with model_mismatch and makes nothing — the plan request is not spent on a doomed round.
+const SAME_PROVIDER = [{ print: { type: 'model.request', sessionId: '{{session}}', payload: { providerId: PROVIDER, modelId: 'GLM-5.3' } } }, ...SWITCHED.slice(1)];
+
+test('glm submit: the CLI answering with another model of the same provider is model_mismatch (exit 3); no task, no login hint', t => {
+  const z = zcodeHome(t);
+  const s = probeScenario(t, SAME_PROVIDER);
+  const out = submitGlm(t, ['--model', 'flash'], undefined, { ZCODE_CLI_PATH: FAKE_ZCODE, AGENT_FAKE_SCENARIO: s.file, ...z.env });
+  assert.equal(out.r.code, 3, out.r.stdout + out.r.stderr);
+  assert.equal(out.r.json.error.code, 'model_mismatch');
+  assert.ok(out.r.json.error.message.includes(`requested ${FLASH}, the CLI runs ${PROVIDER}/GLM-5.3`), out.r.json.error.message);
+  assert.doesNotMatch(out.r.json.error.message, /login-key/, 'not a login matter');
+  assert.equal(out.changed, false, 'no branch, no worktree');
+  assert.deepEqual(out.tasks(), [], 'no task record: the round is not spent');
+});
+
+test('glm doctor --agent glm: login_live is model_mismatch when the CLI answers with another model of the same provider', t => {
+  const z = zcodeHome(t);
+  const s = probeScenario(t, SAME_PROVIDER);
+  const r = runCli(['doctor', '--agent', 'glm'], { env: { AGENT_TASK_STATE_DIR: path.join(tmpDir(t), 's'), ZCODE_CLI_PATH: FAKE_ZCODE, AGENT_FAKE_SCENARIO: s.file, ...z.env } });
+  const c = byName(r.json.checks)['glm: login_live'];
+  assert.equal(c.ok, false);
+  assert.match(c.detail, /^model_mismatch: requested /);
+  assert.doesNotMatch(c.detail, /login-key/);
+});
+
 // R7: a dead login seen anywhere forgets the remembered check of that agent and provider.
 const memoryFile = state => path.join(state, 'login-check.json');
 const remembered = state => Object.keys(JSON.parse(fs.readFileSync(memoryFile(state), 'utf8')));
@@ -868,4 +910,50 @@ test('login check: a temp dir that cannot be removed is reported, not thrown', a
   const r = await checkLogin({ agent: 'fake', adapter, ctx, model: 'p/m', effort: null });
   assert.equal(r.ok, true);
   if (process.platform === 'win32') assert.match(lines.join(''), /could not remove/);
+});
+
+// CEA-24 R9: "never throws" — also for a memory file that holds JSON but not an object, and without a state root.
+test('forgetLogin: a memory file with JSON that is not an object, or no state root, is no throw', t => {
+  for (const text of ['5', '"x"', 'null', '[1]', 'true']) {
+    const state = tmpDir(t);
+    fs.writeFileSync(path.join(state, 'login-check.json'), text);
+    assert.doesNotThrow(() => forgetLogin({ stateRoot: state, agent: 'glm', model: 'p/m', stderr: () => {} }), text);
+  }
+  const lines = [];
+  assert.doesNotThrow(() => forgetLogin({ stateRoot: undefined, agent: 'glm', model: 'p/m', stderr: s => lines.push(s) }));
+  assert.match(lines.join(''), /login check memory/);
+});
+
+// A module of the check whose CLI runs `node -e <code>`; finish gets the stderr file.
+function scriptAdapter(code, onFinish = () => {}) {
+  return { supports: { login_check: true },
+    resolveCli: () => ({ script: '-e', version: null }),
+    envRules: () => ({ strip: [], set: {} }),
+    prepareLaunch: () => ({ args: [code], env: {} }),
+    parseLine: () => null,
+    finish: ctx => { onFinish(ctx); return { status: 'completed', reason: null }; } };
+}
+const checkCtx = (t, env = {}) => ({ env: cleanEnv(env), config: () => ({ agents: {}, env_keep: [] }), stderr: () => {}, stateRoot: () => tmpDir(t) });
+
+// CEA-24 R10: the CLI is gone but a process it left holds its output open — no 'close'; the check still answers.
+test('login check: after the CLI is stopped the check answers within a second limit, even when its output stays open', async t => {
+  const pidFile = path.join(tmpDir(t), 'pid');
+  t.after(() => { try { process.kill(Number(fs.readFileSync(pidFile, 'utf8')), 'SIGKILL'); } catch { /* gone */ } });
+  const code = `const c = require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 25000)'], { detached: true, stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true });
+require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(c.pid)); c.unref();`;
+  const started = Date.now();
+  const r = await checkLogin({ agent: 'fake', adapter: scriptAdapter(code), ctx: checkCtx(t, { AGENT_TASK_LOGIN_CHECK_TIMEOUT_MS: '1000' }), model: 'p/m', effort: null });
+  assert.equal(r.reason, 'timeout');
+  assert.ok(Date.now() - started < 15_000, `answered after ${Date.now() - started} ms`);
+});
+
+// CEA-24 R11: stderr of the CLI is kept up to 16 MB, its end (where the error is).
+test('login check: the stderr of the CLI is kept up to 16 MB, its tail', async t => {
+  let size = 0; let tail = '';
+  const code = "process.stderr.write('a'.repeat(20 * 1024 * 1024)); process.stderr.write('THE END');";
+  const adapter = scriptAdapter(code, ({ stderr_path }) => { size = fs.statSync(stderr_path).size; tail = fs.readFileSync(stderr_path, 'utf8').slice(-7); });
+  const r = await checkLogin({ agent: 'fake', adapter, ctx: checkCtx(t), model: 'p/m', effort: null });
+  assert.equal(r.ok, true);
+  assert.ok(size > 0 && size <= 16 * 1024 * 1024, String(size));
+  assert.equal(tail, 'THE END');
 });

@@ -22,6 +22,10 @@ const DEFAULT_TIMEOUT_MS = 120_000;
 // How long a passed check is remembered; AGENT_TASK_LOGIN_CHECK_TTL_MS overrides it, 0 turns the memory off.
 const DEFAULT_TTL_MS = 45 * 60_000;
 const MEMORY_FILE = 'login-check.json';
+// A stopped CLI gets this long to close its output: a process it left may hold it open (CEA-24 R10).
+const STOP_GRACE_MS = 5_000;
+// stderr is kept up to this many characters, its end, where the CLI writes its error (CEA-24 R11).
+const STDERR_MAX = 16 * 1024 * 1024;
 
 function msOf(value, fallback) {
   const ms = Number(value);
@@ -43,22 +47,49 @@ const norm = s => String(s).trim().toLowerCase();
  * a model other than the requested one: that request runs on a key the task did not ask for.
  * Resolves {code, signal, stderr, state, actual, stopped: null|'timeout'|'switched'}.
  */
+/** Keeps the last max characters of what is pushed. */
+function tailBuffer(max) {
+  const chunks = [];
+  let size = 0;
+  return {
+    push(chunk) {
+      chunks.push(chunk);
+      size += chunk.length;
+      while (chunks.length > 1 && size - chunks[0].length >= max) size -= chunks.shift().length;
+    },
+    text: () => chunks.join('').slice(-max),
+  };
+}
+
 function runCli(adapter, { script, args, cwd, env, limit, model }) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [script, ...args], { cwd, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-    const run = { state: {}, actual: null, stopped: null, stderr: '' };
-    const stop = why => { if (!run.stopped) { run.stopped = why; killTree(child.pid) || child.kill(); } };
+    const run = { state: {}, actual: null, stopped: null };
+    const stderr = tailBuffer(STDERR_MAX);
+    let rest = '', grace = null, done = false;
+    const end = (code, signal) => {
+      if (done) return;
+      done = true; clearTimeout(timer); clearTimeout(grace);
+      if (rest) onLine(rest);
+      resolve({ ...run, stderr: stderr.text(), code, signal });
+    };
+    // A CLI that does not close its output after the stop is no longer waited for: the check must answer.
+    const stop = why => {
+      if (run.stopped) return;
+      run.stopped = why;
+      killTree(child.pid) || child.kill();
+      grace = setTimeout(() => { child.stdout.destroy(); child.stderr.destroy(); end(child.exitCode, child.signalCode); }, STOP_GRACE_MS);
+    };
     const timer = setTimeout(() => stop('timeout'), limit);
-    let rest = '';
     const onLine = line => {
       const u = line.trim() ? adapter.parseLine(line, run.state) : null;
       if (u?.actual_model && !run.actual) run.actual = u.actual_model;
       if (run.actual && norm(run.actual) !== norm(model)) stop('switched');
     };
     child.stdout.setEncoding('utf8').on('data', chunk => { const lines = (rest + chunk).split(/\r?\n/); rest = lines.pop(); lines.forEach(onLine); });
-    child.stderr.setEncoding('utf8').on('data', chunk => { run.stderr += chunk; });
-    child.on('error', e => { clearTimeout(timer); reject(e); });
-    child.on('close', (code, signal) => { clearTimeout(timer); if (rest) onLine(rest); resolve({ ...run, code, signal }); });
+    child.stderr.setEncoding('utf8').on('data', chunk => stderr.push(chunk));
+    child.on('error', e => { done = true; clearTimeout(timer); clearTimeout(grace); reject(e); });
+    child.on('close', end);
   });
 }
 
@@ -91,8 +122,11 @@ async function probe(adapter, { dir, settings, env, model, effort, cfg }) {
 
 // ---- the memory of passed checks: <state root>/login-check.json, {"<agent> <provider>": {at, stamp}} ----
 
+// None yet, broken or not an object (CEA-24 R9): check again.
 function readMemory(file) {
-  try { return JSON.parse(fs.readFileSync(file, 'utf8')) ?? {}; } catch { return {}; } // none yet or broken: check again
+  let all;
+  try { all = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return {}; }
+  return all && typeof all === 'object' && !Array.isArray(all) ? all : {};
 }
 
 /** Never throws: a memory that cannot be written only costs another check. */
@@ -119,10 +153,14 @@ function keyOf(agent, model) {
  * dead login. Never throws; stderr(text) is told when the memory cannot be written.
  */
 export function forgetLogin({ stateRoot, agent, model, stderr }) {
-  const file = path.join(stateRoot, MEMORY_FILE);
-  const key = keyOf(agent, model);
-  if (!(key in readMemory(file))) return;
-  writeMemory({ stderr }, file, all => { const { [key]: _, ...rest } = all; return rest; });
+  try {
+    const file = path.join(stateRoot, MEMORY_FILE);
+    const key = keyOf(agent, model);
+    if (!(key in readMemory(file))) return;
+    writeMemory({ stderr }, file, all => { const { [key]: _, ...rest } = all; return rest; });
+  } catch (e) {
+    stderr?.(`agent-task: login check memory: ${e.message}\n`); // no state root: nothing remembered there
+  }
 }
 
 async function memoryOf({ agent, adapter, ctx, model }) {
@@ -142,14 +180,12 @@ function recall(mem) {
 
 // ---- the check ----
 
+// ctx.stateRoot() throws when there is none; forgetLogin then reports it.
+const stateRootOf = ctx => { try { return ctx.stateRoot(); } catch { return undefined; } };
+
 function removeDir(dir, ctx) {
   try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }); }
   catch (e) { ctx.stderr?.(`agent-task: login check: could not remove ${dir}: ${e.message}\n`); } // busy on Windows: a process the CLI left
-}
-
-function forgetQuietly({ agent, ctx, model }) {
-  try { forgetLogin({ stateRoot: ctx.stateRoot(), agent, model, stderr: ctx.stderr }); }
-  catch (e) { ctx.stderr?.(`agent-task: login check memory: ${e.message}\n`); } // no state root: nothing remembered there
 }
 
 async function probeOnce({ agent, adapter, ctx, model, effort }) {
@@ -181,7 +217,7 @@ export async function checkLogin({ agent, adapter, ctx, model, effort, remember 
   }
   const result = await probeOnce({ agent, adapter, ctx, model, effort });
   if (mem) writeMemory(ctx, mem.file, all => { const { [mem.key]: _, ...rest } = all; return result.ok ? { ...rest, [mem.key]: { at: Date.now(), stamp: mem.stamp } } : rest; });
-  else if (result.reason === 'login_required') forgetQuietly({ agent, ctx, model });
+  else if (result.reason === 'login_required') forgetLogin({ stateRoot: stateRootOf(ctx), agent, model, stderr: ctx.stderr });
   ctx.stderr?.(`agent-task: login check of ${agent} (${model}): ${result.ok ? 'ok' : result.reason}, ${Date.now() - t0} ms\n`);
   return result;
 }
