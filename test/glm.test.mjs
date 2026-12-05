@@ -957,3 +957,10 @@ test('login check: the stderr of the CLI is kept up to 16 MB, its tail', async t
   assert.ok(size > 0 && size <= 16 * 1024 * 1024, String(size));
   assert.equal(tail, 'THE END');
 });
+
+// CEA-27 R19: providers compare as models do (login-check.mjs, worker.mjs: case-insensitive).
+test('glm loginFallback: the provider is compared without case, as the model is', () => {
+  assert.equal(glm.loginFallback({ requested: 'ZAI/glm-5', actual: 'zai/glm-4.6' }), null);
+  assert.equal(glm.loginFallback({ requested: 'zai/glm-5', actual: ' Zai/glm-4.6' }), null);
+  assert.match(glm.loginFallback({ requested: 'zai/glm-5', actual: 'deepseek/deepseek-flash' }), /^ZCode switched to deepseek /);
+});
