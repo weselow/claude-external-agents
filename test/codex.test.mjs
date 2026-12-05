@@ -234,6 +234,60 @@ test('CEA-20, codex doctor --repo: only folders of other rounds in the log — n
   assert.match(check.detail, /\.sandbox/, 'points to the log of the sandbox');
 });
 
+// R5: the main copy holds its work trees (.worktrees/<name>) and their git dirs (.git/worktrees/<name>): those are not its folders.
+test('CEA-20 R5, codex doctor --repo on the main copy: folders of its work trees are left out', WINDOWS, t => {
+  const { main, repo } = worktreeRepo(t);
+  const home = tmpDir(t);
+  const gitdir = path.join(main, '.git', 'worktrees', 'CEA-X');
+  const log = [`write ACE grant failed on ${main}: open ACL target for update`,
+    `deny ACE failed on ${path.join(main, '.git')}: open deny ACL target for update`,
+    `write ACE grant failed on ${repo}: open ACL target for update`,
+    `deny ACE failed on ${gitdir}: open deny ACL target for update`];
+  const check = repoCheck(t, { sandbox: { text: SETUP_FAILED, exit: 1, log } }, main, { CODEX_HOME: home, USERDOMAIN: 'BOX', USERNAME: 'me' });
+  assert.equal(check.ok, false);
+  assert.ok(check.detail.includes(path.join(main, '.git')), check.detail);
+  for (const p of [repo, gitdir]) assert.equal(check.detail.includes(p), false, `${p} is not in ${check.detail}`);
+  assert.ok(check.detail.includes(`icacls "${main}" /grant "BOX\\me:(OI)(CI)(M,WDAC)"`), check.detail);
+});
+
+// R1 (round 2): git names the folder that holds the git dir of a submodule (.git/modules/<name>) or of a work tree of a bare
+// repository (<name>.git) in "worktree list": that folder is not foreign, failures on the git dir stay in the list.
+test('CEA-26 R1, codex doctor --repo on a work tree of a bare repository: failures on its git dir are named', WINDOWS, t => {
+  const bare = path.join(tmpDir(t), 'b.git');
+  git(tmpRepo(t), 'clone', '-q', '--bare', '.', bare);
+  const repo = path.join(path.dirname(bare), 'bw');
+  git(bare, 'worktree', 'add', '-q', repo);
+  const gitdir = path.join(bare, 'worktrees', 'bw');
+  const log = [`deny ACE failed on ${gitdir}: open deny ACL target for update`];
+  const check = repoCheck(t, { sandbox: { text: SETUP_FAILED, exit: 1, log } }, repo, { CODEX_HOME: tmpDir(t) });
+  assert.equal(check.ok, false);
+  assert.ok(check.detail.includes(gitdir), check.detail);
+});
+
+test('CEA-26 R1, codex doctor --repo on a submodule: failures on its git dir are named', WINDOWS, t => {
+  const main = tmpRepo(t);
+  git(main, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', tmpRepo(t), 's');
+  const repo = path.join(main, 's');
+  const gitdir = path.join(main, '.git', 'modules', 's');
+  const log = [`deny ACE failed on ${gitdir}: open deny ACL target for update`];
+  const check = repoCheck(t, { sandbox: { text: SETUP_FAILED, exit: 1, log } }, repo, { CODEX_HOME: tmpDir(t) });
+  assert.equal(check.ok, false);
+  assert.ok(check.detail.includes(gitdir), check.detail);
+});
+
+// R4: a folder inside the repository — git gives the common dir relative to it ("../.git"); the root is still found.
+test('CEA-20 R4, codex doctor --repo on a subfolder: the root of the repository is the folder of its .git', WINDOWS, t => {
+  const { main, repo } = worktreeRepo(t);
+  const sub = path.join(main, 'sub');
+  fs.mkdirSync(sub);
+  const home = tmpDir(t);
+  const log = [`write ACE grant failed on ${sub}: open ACL target for update`];
+  const check = repoCheck(t, { sandbox: { text: SETUP_FAILED, exit: 1, log } }, sub, { CODEX_HOME: home, USERDOMAIN: 'BOX', USERNAME: 'me' });
+  assert.equal(check.ok, false);
+  assert.ok(check.detail.includes(`icacls "${main}" /grant "BOX\\me:(OI)(CI)(M,WDAC)"`), check.detail);
+  assert.equal(check.detail.includes(repo), false);
+});
+
 test('CEA-20, codex doctor --repo: lines written to the log before the probe are not its failure', WINDOWS, t => {
   const repo = tmpDir(t);
   const home = tmpDir(t);
@@ -498,6 +552,15 @@ test('check 28, codex finish: a sandbox failure line in stderr is failed/sandbox
   }
   const plain = finishWith(t, { lines: [ev.thread(), ev.message(reportJson()), ev.completed()], stderr: 'warn: Failed to write file cache.json\n' });
   assert.equal(plain.status, 'completed', 'a write failure of another file is no sandbox failure');
+});
+
+// CEA-19 R6: the router line starts with a time stamp and the refused command; cut to 300 characters it lost the cause,
+// so the message quotes the line from the marker on.
+test('CEA-19 R6, codex finish: a router line in stderr is quoted from the sandbox marker, its tail kept', t => {
+  const o = finishWith(t, { lines: [ev.thread(), ev.message(reportJson()), ev.completed()], stderr: `${routerLine(LIVE_LOCK)}\n` });
+  assert.equal(o.reason, 'sandbox_setup');
+  assert.ok(o.message.includes(`(${LIVE_LOCK.slice(LIVE_LOCK.indexOf('helper_'))})`), o.message);
+  assert.doesNotMatch(o.message, /codex_core|2026-12-04T|Rejected/);
 });
 
 // CEA-19 R5: a failed apply_patch quotes the lines of the patched file in stderr (zap-13d/r1, the text of codex.exe).
