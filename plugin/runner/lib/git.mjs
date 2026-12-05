@@ -222,14 +222,24 @@ function identityArgs(cwd, identity, log) {
   return has('user.name') && has('user.email') ? [] : ['-c', `user.name=${identity.name}`, '-c', `user.email=${identity.email}`];
 }
 
-function commitTree(cwd, { tree, parent, message, identity, log }) {
-  const text = message.endsWith('\n') ? message : message + '\n';
-  return out(cwd, [...identityArgs(cwd, identity, log), 'commit-tree', tree, '-p', parent], { input: text, log });
+// A round commit is authored by the executor (decision 18); the committer stays the repository identity.
+// git refuses "<", ">" and line breaks in a name or an email.
+function authorEnv(author) {
+  if (!author) return {};
+  const clean = s => String(s).replace(/[<>\r\n]/g, '').trim();
+  return { GIT_AUTHOR_NAME: clean(author.name), GIT_AUTHOR_EMAIL: clean(author.email) };
 }
 
-function headWarnings(worktree, { head, base_sha, branch, log }) {
+function commitTree(cwd, { tree, parent, message, author, identity, log }) {
+  const text = message.endsWith('\n') ? message : message + '\n';
+  return out(cwd, [...identityArgs(cwd, identity, log), 'commit-tree', tree, '-p', parent], { input: text, env: authorEnv(author), log });
+}
+
+// Known HEADs of the worktree: the base and the earlier round commits (heads). Any other HEAD, or another branch, is head_moved.
+function headWarnings(worktree, { head, base_sha, heads = [], branch, log }) {
   const current = currentBranch(worktree, log);
-  const moved = (base_sha && head !== base_sha) || (branch && current !== branch);
+  const known = [base_sha, ...heads].filter(Boolean);
+  const moved = (known.length && !known.includes(head)) || (branch && current !== branch);
   if (!moved) return [];
   return [{ code: 'head_moved', message: `worktree HEAD is ${head} on ${current ?? 'a detached HEAD'}; task branch ${branch ?? '?'}, base ${base_sha ?? '?'}` }];
 }
@@ -237,10 +247,14 @@ function headWarnings(worktree, { head, base_sha, branch, log }) {
 /**
  * Snapshot of the worktree (section 7) into refs/agent-task/<task_id>/<name>: a temporary index
  * (GIT_INDEX_FILE) gets HEAD and then add -A, so untracked files go in, ignored ones do not, and the
- * worktree's own index and files stay untouched. Parent is the current HEAD; a HEAD off the base or
- * off the task branch adds the warning head_moved. Returns {sha, ref, head, warnings}.
+ * worktree's own files stay untouched. Parent is the current HEAD; a HEAD other than the base or heads
+ * (earlier round commits), or off the task branch, adds the warning head_moved.
+ * commit ({message, author}, a worker round, decision 18): with the worktree on the task branch the snapshot
+ * is a commit on that branch (reset --mixed: branch and index move, files stay); a tree equal to HEAD's
+ * makes no empty commit, the snapshot is HEAD. Without commit (abort), or off the branch, only the ref
+ * is written and the worktree index stays untouched. Returns {sha, ref, head, on_branch, warnings}.
  */
-export function snapshot({ worktree, task_id, name, base_sha, branch, identity, log }) {
+export function snapshot({ worktree, task_id, name, base_sha, heads, branch, commit, identity, log }) {
   const index = path.join(os.tmpdir(), `agent-task-index-${process.pid}-${randomBytes(6).toString('hex')}`);
   const env = { GIT_INDEX_FILE: index };
   try {
@@ -248,10 +262,14 @@ export function snapshot({ worktree, task_id, name, base_sha, branch, identity, 
     run(worktree, ['add', '-A'], { env, log });
     const tree = out(worktree, ['write-tree'], { env, log });
     const head = out(worktree, ['rev-parse', 'HEAD'], { log });
-    const sha = commitTree(worktree, { tree, parent: head, message: `agent-task ${task_id} ${name}`, identity, log });
+    const on_branch = Boolean(commit && branch) && currentBranch(worktree, log) === branch;
+    const unchanged = on_branch && out(worktree, ['rev-parse', 'HEAD^{tree}'], { log }) === tree;
+    const sha = unchanged ? head : commitTree(worktree, { tree, parent: head, message: commit?.message ?? `agent-task ${task_id} ${name}`,
+      author: commit?.author, identity, log });
     const ref = snapshotRef(task_id, name);
-    run(worktree, ['update-ref', ref, sha], { log });
-    return { sha, ref, head, warnings: headWarnings(worktree, { head, base_sha, branch, log }) };
+    run(worktree, ['update-ref', ref, sha], { log }); // the ref first: a failed reset leaves the snapshot kept
+    if (on_branch && !unchanged) run(worktree, ['reset', '-q', '--mixed', sha], { log });
+    return { sha, ref, head, on_branch, warnings: headWarnings(worktree, { head, base_sha, heads, branch, log }) };
   } finally {
     fs.rmSync(index, { force: true });
   }
@@ -304,11 +322,86 @@ export function resetWorktree({ worktree, base_sha, log }) {
   run(worktree, ['clean', '-q', '-f', '-d'], { log });
 }
 
-/** accept --message: a new commit with the tree and the parent of the snapshot (section 4.6). */
-export function messageCommit({ cwd, snapshot_sha, message, identity, log }) {
-  const tree = out(cwd, ['rev-parse', `${snapshot_sha}^{tree}`], { log });
-  const parent = out(cwd, ['rev-parse', `${snapshot_sha}^`], { log });
-  return commitTree(cwd, { tree, parent, message, identity, log });
+/** Whether two commits have the same tree: a round snapshot equal to the base changed nothing. */
+export const sameTree = (cwd, a, b, { log } = {}) =>
+  out(cwd, ['rev-parse', `${a}^{tree}`], { log }) === out(cwd, ['rev-parse', `${b}^{tree}`], { log });
+
+const withNewline = text => (text.endsWith('\n') ? text : text + '\n');
+
+/** The tree and the author (`name <email>`) of a commit. */
+function treeAndAuthor(cwd, sha, log) {
+  const [tree, name, email] = out(cwd, ['show', '--no-patch', '--format=%T%x00%an%x00%ae', sha], { log }).split('\0');
+  return { tree, name, email };
+}
+
+/**
+ * The squash commit of this round an earlier accept made and stopped after (on push or gh): the snapshot
+ * tree, the base as its only parent, the snapshot author; any message. Looked for first at what the remote
+ * got (refs/remotes/<remote>/<branch>, pushed: true), then at the local branch. The round commit itself
+ * does not count. Returns {sha, text, pushed} or null.
+ */
+export function priorSquash(cwd, { snapshot_sha, parent, branch, remote, log }) {
+  const { tree, name, email } = treeAndAuthor(cwd, snapshot_sha, log);
+  const pushedTip = refSha(cwd, `refs/remotes/${remote}/${branch}`, { log });
+  for (const tip of [pushedTip, refSha(cwd, `refs/heads/${branch}`, { log })]) {
+    if (!tip || tip === snapshot_sha) continue;
+    const raw = run(cwd, ['cat-file', 'commit', tip], { log }).stdout; // untrimmed: the message ends with a line break
+    const cut = raw.indexOf('\n\n');
+    const head = raw.slice(0, cut).split('\n');
+    if (head.includes(`tree ${tree}`) && head.filter(l => l.startsWith('parent ')).join() === `parent ${parent}`
+      && head.some(l => l.startsWith(`author ${name} <${email}> `))) return { sha: tip, text: raw.slice(cut + 2), pushed: tip === pushedTip };
+  }
+  return null;
+}
+
+/** Whether text, as messageCommit writes it, is the message of a prior squash commit. */
+export const sameMessage = (prior, message) => prior.text === withNewline(message);
+
+/**
+ * accept --message (section 4.6): one commit with the snapshot tree on parent (the base), so the round
+ * commits are squashed into it; the author stays the snapshot's (the executor). Only the object: no ref moves.
+ */
+export function messageCommit({ cwd, snapshot_sha, parent, message, identity, log }) {
+  const { tree, name, email } = treeAndAuthor(cwd, snapshot_sha, log);
+  return commitTree(cwd, { tree, parent, message: withNewline(message), author: { name, email }, identity, log });
+}
+
+/** Whether commit is a descendant of (or is) the remote branch: a push without force goes through. null: no remote branch yet. */
+export function fastForwards({ repo, remote, branch, commit, log }) {
+  const pushed = refSha(repo, `refs/remotes/${remote}/${branch}`, { log });
+  if (!pushed) return { pushed: null, ok: true };
+  return { pushed, ok: run(repo, ['merge-base', '--is-ancestor', pushed, commit], { allow: [0, 1], log }).status === 0 };
+}
+
+/** accept --push: the remote must exist before anything moves; a missing one is bad_args. */
+export function assertRemote({ repo, remote, log }) {
+  const r = run(repo, ['remote', 'get-url', remote], { allow: [0, 2, 128], log });
+  if (r.status !== 0) throw new RunnerError('bad_args', `--push: repository ${repo} has no remote "${remote}"; add it or accept without --push; nothing was changed`);
+}
+
+/**
+ * git push <remote> <commit>:refs/heads/<branch> (accept --push): accept pushes the commit before it moves the
+ * local branch, so a refused push leaves the branch where it was. No force: a branch the remote has moved on
+ * is refused by git and reported with its stderr. GIT_TERMINAL_PROMPT=0: a missing credential fails instead
+ * of hanging. The remote-tracking ref follows the push; the upstream is set (setUpstream) after the move.
+ */
+export function pushBranch({ repo, remote, branch, commit = `refs/heads/${branch}`, log }) {
+  run(repo, ['push', '-q', remote, `${commit}:refs/heads/${branch}`], { env: { GIT_TERMINAL_PROMPT: '0' }, log });
+}
+
+/** What push -u would set: the branch tracks <remote>/<branch>. */
+export function setUpstream({ repo, remote, branch, log }) {
+  run(repo, ['config', `branch.${branch}.remote`, remote], { log });
+  run(repo, ['config', `branch.${branch}.merge`, `refs/heads/${branch}`], { log });
+}
+
+/** Branch name on the remote that the base ref stands for (origin/master or master -> master); null for a bare SHA or a tag. */
+export function baseBranch({ repo, remote, ref, log }) {
+  if (ref.startsWith('-')) return null; // rev-parse --symbolic-full-name echoes --end-of-options, so refuse an option-like ref here
+  const r = run(repo, ['rev-parse', '--symbolic-full-name', ref], { allow: [0, 128], log });
+  const full = r.status === 0 ? r.stdout.trim() : '';
+  for (const prefix of [`refs/remotes/${remote}/`, 'refs/heads/']) if (full.startsWith(prefix)) return full.slice(prefix.length);
+  return null;
 }
 
 /**
