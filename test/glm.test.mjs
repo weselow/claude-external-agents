@@ -821,6 +821,32 @@ test('glm doctor --agent glm: login_live fails when the CLI answers with another
   assert.match(c.detail, /^login_required: ZCode switched to deepseek/);
 });
 
+// CEA-24 R15, R16: another model of the same provider is no login matter, but the round would stop at once on it:
+// submit refuses with model_mismatch and makes nothing — the plan request is not spent on a doomed round.
+const SAME_PROVIDER = [{ print: { type: 'model.request', sessionId: '{{session}}', payload: { providerId: PROVIDER, modelId: 'GLM-5.3' } } }, ...SWITCHED.slice(1)];
+
+test('glm submit: the CLI answering with another model of the same provider is model_mismatch (exit 3); no task, no login hint', t => {
+  const z = zcodeHome(t);
+  const s = probeScenario(t, SAME_PROVIDER);
+  const out = submitGlm(t, ['--model', 'flash'], undefined, { ZCODE_CLI_PATH: FAKE_ZCODE, AGENT_FAKE_SCENARIO: s.file, ...z.env });
+  assert.equal(out.r.code, 3, out.r.stdout + out.r.stderr);
+  assert.equal(out.r.json.error.code, 'model_mismatch');
+  assert.ok(out.r.json.error.message.includes(`requested ${FLASH}, the CLI runs ${PROVIDER}/GLM-5.3`), out.r.json.error.message);
+  assert.doesNotMatch(out.r.json.error.message, /login-key/, 'not a login matter');
+  assert.equal(out.changed, false, 'no branch, no worktree');
+  assert.deepEqual(out.tasks(), [], 'no task record: the round is not spent');
+});
+
+test('glm doctor --agent glm: login_live is model_mismatch when the CLI answers with another model of the same provider', t => {
+  const z = zcodeHome(t);
+  const s = probeScenario(t, SAME_PROVIDER);
+  const r = runCli(['doctor', '--agent', 'glm'], { env: { AGENT_TASK_STATE_DIR: path.join(tmpDir(t), 's'), ZCODE_CLI_PATH: FAKE_ZCODE, AGENT_FAKE_SCENARIO: s.file, ...z.env } });
+  const c = byName(r.json.checks)['glm: login_live'];
+  assert.equal(c.ok, false);
+  assert.match(c.detail, /^model_mismatch: requested /);
+  assert.doesNotMatch(c.detail, /login-key/);
+});
+
 // R7: a dead login seen anywhere forgets the remembered check of that agent and provider.
 const memoryFile = state => path.join(state, 'login-check.json');
 const remembered = state => Object.keys(JSON.parse(fs.readFileSync(memoryFile(state), 'utf8')));

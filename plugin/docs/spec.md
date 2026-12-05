@@ -88,7 +88,7 @@
   ошибка (`internal`); 2 — ошибка аргументов (`bad_args`, `unsupported_option`,
   `unknown_model`); 3 — предусловие не выполнено (`busy`, `stale_round`,
   `max_rounds`, `task_exists`, `branch_exists`, `worktree_exists`, `worktree_busy`,
-  `not_finished`, `task_closed`, `login_required`); 4 — не найдено (`not_found`); 5 — только с
+  `not_finished`, `task_closed`, `login_required`, `model_mismatch`); 4 — не найдено (`not_found`); 5 — только с
   `--wait`: раунд закончился не в `completed`.
 - Входные тексты — UTF-8, BOM и CRLF допускаются. Относительные пути считаются
   от текущего каталога. Пути в ответах абсолютные.
@@ -131,7 +131,10 @@ agent-task submit --agent codex|glm --base <ref> --statement <файл> --reques
   `loginFallback` — `model_mismatch`. Раунд с `model_mismatch` берёт текст
   `loginFallback` в `message`, с подсказкой входа (CEA-24).
   Исход `login_required` — отказ `login_required` (код 3) с подсказкой входа;
-  задача и раунд не создаются. Прочие сбои проверки `submit` не останавливают:
+  задача и раунд не создаются. Исход `model_mismatch` (другая модель того же
+  поставщика) — отказ `model_mismatch` (код 3), задача и раунд не создаются:
+  раунд сразу остановился бы с той же причиной, а запрос по плану ушёл бы впустую
+  (CEA-24). Прочие сбои проверки `submit` не останавливают:
   их покажет раунд. Предел — 120 с (`AGENT_TASK_LOGIN_CHECK_TIMEOUT_MS`); цена —
   один запрос к модели (у `glm` около 20 тыс. входных токенов). Пройденная проверка
   запоминается на 45 мин для пары «исполнитель, провайдер модели»

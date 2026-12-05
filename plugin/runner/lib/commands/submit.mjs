@@ -139,11 +139,16 @@ function prepare(ctx, task, opts, statement) {
 }
 
 /** @param {Record<string, any>} opts  parsed keys (runner/lib/cli.mjs) @param {object} ctx  createContext() */
-// A dead login fails every round; told before anything is made, the round is not spent. Other failures of the check
-// are left to the round itself: it reports them with its log.
+// A dead login fails every round; told before anything is made, the round is not spent. So does another model of the
+// same provider (CEA-24 R16): the round would stop at once with model_mismatch. Other failures of the check are left
+// to the round itself: it reports them with its log.
 async function assertLogin(opts, ctx, { adapter, model, effort }) {
   const login = await checkLogin({ agent: opts.agent, adapter, ctx, model, effort, remember: true });
   if (login?.reason === 'login_required') throw new RunnerError('login_required', login.detail);
+  if (login?.reason === 'model_mismatch') {
+    throw new RunnerError('model_mismatch', `the CLI runs another model than the task asks (${login.detail}): `
+      + 'a round would stop at once with model_mismatch, the task is not made; pick a model the CLI runs (--model) or fix its provider config');
+  }
 }
 
 export async function run(opts, ctx) {

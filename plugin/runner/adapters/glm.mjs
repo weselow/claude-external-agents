@@ -42,7 +42,7 @@ const LOGIN_HINT = 'the CLI login is not valid: sign in with a Coding Plan API k
  * What the CLI answering with another model means (runner/lib/login-check.mjs): with its Z.ai login dead, ZCode
  * silently runs another provider of the personal config (live run 2026-12-04: deepseek, on the user's paid key).
  * A wrong key probably ends the same way rather than with auth_failed (CEA-21 R4). Another model of the same provider
- * is not a login matter: null (CEA-24 R12; the round and the check say model_mismatch then).
+ * is not a login matter: null (CEA-24 R12; the round and the check say model_mismatch then, and submit refuses, R16).
  */
 export function loginFallback({ requested, actual }) {
   const providerOf = id => id.slice(0, Math.max(id.indexOf('/'), 0)) || id;
