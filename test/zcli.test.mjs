@@ -183,12 +183,23 @@ test('zcli login: opens https URLs of z.ai and bigmodel.cn only; another URL is 
     assert.equal(zcli(h, ['login', 'zai']).status, 0);
     assert.deepEqual(records(h.opened), [[url]], url);
   }
-  for (const url of ['http://chat.z.ai/cli-auth?a=1', 'https://evil.example/cli-auth?a=1', 'https://chat.z.ai.evil.example/x', 'https://notz.ai/x']) {
+  // R14: a user part before the host, a look-alike letter (Cyrillic «а», IDN) and a trailing dot are other hosts too.
+  for (const url of ['http://chat.z.ai/cli-auth?a=1', 'https://evil.example/cli-auth?a=1', 'https://chat.z.ai.evil.example/x', 'https://notz.ai/x',
+    'https://z.ai@evil.example/x', 'https://chat.z.\u0430i/x', 'https://z.ai./x']) {
     const h = withOpener(t, home(t), { login_url: url });
     const r = zcli(h, ['login', 'zai']);
     assert.equal(r.status, 0, r.stderr);
     assert.equal(fs.existsSync(h.opened), false, url);
     assert.ok(r.stdout.includes(url), r.stdout);
     assert.match(r.stderr, /not opening/, url);
+  }
+});
+
+// CEA-24 R13: the opener gets the URL as parsed and checked, not the raw text the CLI printed.
+test('zcli login: the URL is opened as parsed — the checked host is the opened one', t => {
+  for (const [raw, parsed] of [['https://CHAT.Z.AI/cli-auth?a=1', 'https://chat.z.ai/cli-auth?a=1'], ['https://z.ai\\@evil.example/x', 'https://z.ai/@evil.example/x']]) {
+    const h = withOpener(t, home(t), { login_url: raw });
+    assert.equal(zcli(h, ['login', 'zai']).status, 0);
+    assert.deepEqual(records(h.opened), [[parsed]], raw);
   }
 });
