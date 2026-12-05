@@ -50,6 +50,9 @@ const SANDBOX_COMMAND_LINE = new RegExp(`^(?:${UNIFIED_EXEC}|[\\w -]*sandbox[\\w
 const SANDBOX_STDERR_LINE = new RegExp(
   `^(?:\\S+\\s+ERROR codex_core::tools::router: error=exec_command failed: .*?${UNIFIED_EXEC})?${SANDBOX_MARKER}`);
 const SANDBOX_LINE_MAX = 300;
+// R6: the router line quotes the cause after a time stamp and the refused command, closed by `\")" }`: kept from the marker on.
+const MARKER_AT = new RegExp(SANDBOX_MARKER);
+const ROUTER_TAIL = /\\?"\)"?\s*\}?$/;
 // A failure reason that names the cause is not overwritten by the plainer turn.failed that follows it.
 const STICKY = new Set(['model_unavailable', 'sandbox_setup']);
 const MODEL_HINT = 'The model is not available for this account: choose another with --model (agent-task models list --agent codex), '
@@ -186,19 +189,33 @@ const within = (child, parent) => {
  */
 function repoFolders(repo) {
   const own = path.resolve(repo);
-  const r = spawnSync('git', ['-C', repo, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--absolute-git-dir', '--git-common-dir'],
-    { encoding: 'utf8', windowsHide: true });
-  const [top, gitDir, common] = r.status === 0 ? r.stdout.trim().split(/\r?\n/).map(p => path.resolve(p)) : [];
-  if (!common) return { inside: [own], root: own };
-  return { inside: [own, top, gitDir], root: path.basename(common).toLowerCase() === '.git' ? path.dirname(common) : top };
+  const git = (...args) => spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', windowsHide: true });
+  // R4: no --path-format (git 2.31+; an older git echoes the unknown key and shifts the lines): the common dir may come
+  // relative to repo ("../.git"), so it is resolved from there; any other answer is read as no repository.
+  const r = git('rev-parse', '--show-toplevel', '--absolute-git-dir', '--git-common-dir');
+  const lines = r.status === 0 ? r.stdout.trim().split(/\r?\n/) : [];
+  if (lines.length !== 3 || lines.some(l => !l || l.startsWith('-'))) return { inside: [own], root: own, foreign: [] };
+  const [top, gitDir, common] = lines.map(p => path.resolve(own, p));
+  return { inside: [own, top, gitDir], root: path.basename(common).toLowerCase() === '.git' ? path.dirname(common) : top,
+    foreign: otherWorktrees(git, top, gitDir, common) };
+}
+
+// R5: the main copy holds the work trees of tasks (.worktrees/<name>) and their git dirs (.git/worktrees/<name>):
+// failures there belong to those work trees, not to repo. A work tree that holds repo (the main copy, for a task) is not foreign,
+// nor one that holds the git dir of repo (git lists .git/modules/<name> for a submodule, <name>.git for a bare repository).
+function otherWorktrees(git, top, gitDir, common) {
+  const r = git('worktree', 'list', '--porcelain');
+  const tops = r.status === 0 ? r.stdout.split(/\r?\n/).filter(l => l.startsWith('worktree ')).map(l => path.resolve(l.slice(9))) : [];
+  const gitDirs = path.join(common, 'worktrees');
+  return [...tops.filter(p => !within(top, p) && !within(gitDir, p)), ...(within(gitDir, gitDirs) ? [] : [gitDirs])];
 }
 
 // R1: a round running beside the probe writes its own "ACE failed on" lines to the same log, and the lines carry no process
 // id: only folders of this repository are its failure. R2: the user lacks only WRITE_DAC ("Authenticated Users" give M),
 // so the grant is (M,WDAC) on the repository root — never on a drive root or on a folder the log could not settle.
 function repoHint(folders, env, logDir, repo) {
-  const { inside, root } = repoFolders(repo);
-  const ours = folders.filter(f => inside.some(d => within(f, d)));
+  const { inside, root, foreign } = repoFolders(repo);
+  const ours = folders.filter(f => inside.some(d => within(f, d)) && !foreign.some(d => within(f, d)));
   if (!ours.length) return `see the newest sandbox*.log in ${logDir} for "ACE failed on" lines of ${repo}`;
   const target = ours.every(f => within(f, root)) && path.parse(root).root !== root ? root : '<root of the repository>';
   const user = `${envValue(env, 'USERDOMAIN') ?? '%USERDOMAIN%'}\\${envValue(env, 'USERNAME') ?? '%USERNAME%'}`;
@@ -291,10 +308,15 @@ function failure(state, message) {
   return setFailure(state, MODEL_UNAVAILABLE.test(text) ? 'model_unavailable' : 'turn_failed', text);
 }
 
-/** The first line of text that matches the pattern, trimmed and cut to SANDBOX_LINE_MAX; null when none does. */
-function sandboxLine(text, pattern) {
+/**
+ * The first line of text that matches the pattern, trimmed and cut to SANDBOX_LINE_MAX; null when none does.
+ * fromMarker: the line is quoted from the sandbox marker on, without the closing quotes of the router line.
+ */
+function sandboxLine(text, pattern, fromMarker = false) {
   const found = text.split(/\r?\n/).map(l => l.trim()).find(l => pattern.test(l));
-  return found ? found.slice(0, SANDBOX_LINE_MAX) : null;
+  if (!found) return null;
+  const cause = fromMarker ? found.slice(found.search(MARKER_AT)).replace(ROUTER_TAIL, '') : found;
+  return cause.slice(0, SANDBOX_LINE_MAX);
 }
 
 function sandboxMessage(found) {
@@ -311,7 +333,7 @@ function sandboxFailure(item, state) {
 }
 
 function stderrSandbox(stderr_path) {
-  try { return sandboxLine(fs.readFileSync(stderr_path, 'utf8'), SANDBOX_STDERR_LINE); } catch { return null; /* no stderr.log: nothing to find */ }
+  try { return sandboxLine(fs.readFileSync(stderr_path, 'utf8'), SANDBOX_STDERR_LINE, true); } catch { return null; /* no stderr.log: nothing to find */ }
 }
 
 /** @returns {import('./interface.mjs').LineUpdate|null} */
