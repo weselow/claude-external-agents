@@ -130,7 +130,9 @@ agent-task submit --agent codex|glm --base <ref> --statement <файл> --reques
   при мёртвом входе Z.ai ZCode молча берёт другого поставщика из личного конфига),
   если поставщик другой; другая модель того же поставщика и модуль без
   `loginFallback` — `model_mismatch`. Раунд с `model_mismatch` берёт текст
-  `loginFallback` в `message`, с подсказкой входа (CEA-24).
+  `loginFallback` в `message`, с подсказкой входа (CEA-24), только если модуль
+  его дал; функции нет или она вернула `null` — в `message` «requested …, the CLI
+  runs …». Поставщика `glm` сравнивает, как runner модели: без учёта регистра.
   Исход `login_required` — отказ `login_required` (код 3) с подсказкой входа;
   задача и раунд не создаются. Исход `model_mismatch` (другая модель того же
   поставщика) — отказ `model_mismatch` (код 3), задача и раунд не создаются:
@@ -804,7 +806,7 @@ agent-task revise <task_id> --round <N> --request-id <id> --remarks <файл>
 | `finish(ctx)` | `{exit_code, signal, state, stderr_path, round_dir, worktree}`: код выхода, сигнал, накопленное `state`, путь `stderr.log`, каталог раунда и worktree | `{status, reason, message, report_text, session_id, usage, context}` |
 | `reportInstructions` | — | текст для `{{report_instructions}}` |
 | `supports` | — | `{disallow: bool, login_check?: bool}`: `login_check` — вход проверяется коротким раундом (разделы 4.2, 4.8) |
-| `loginFallback` (необязательна) | `{requested, actual}` | текст отказа `login_required`, когда в проверке входа CLI сообщил другую модель (`glm`: ZCode ушёл на другого поставщика, вход Z.ai не работает); без функции — `model_mismatch` (раздел 4.2) |
+| `loginFallback` (необязательна) | `{requested, actual}` | текст отказа `login_required`, когда в проверке входа CLI сообщил другую модель (`glm`: ZCode ушёл на другого поставщика, вход Z.ai не работает), или `null` — другая модель тут не про вход (`glm`: тот же поставщик); `null` и без функции — `model_mismatch`. Тот же текст раунд с `model_mismatch` кладёт в `message`, если функция его дала (раздел 4.2) |
 | `loginStamp` (необязательна) | `{settings, env}` | строка, меняющаяся с каждым новым входом CLI, или `null`; по ней `submit` забывает запомненную проверку входа (раздел 4.2) |
 
 Подменный CLI для тестов (`node:test`) — скрипт Node, который по переменным

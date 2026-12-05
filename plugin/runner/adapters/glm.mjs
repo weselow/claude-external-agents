@@ -45,9 +45,10 @@ const LOGIN_HINT = 'the CLI login is not valid: sign in with a Coding Plan API k
  * is not a login matter: null (CEA-24 R12; the round and the check say model_mismatch then, and submit refuses, R16).
  */
 export function loginFallback({ requested, actual }) {
-  const providerOf = id => id.slice(0, Math.max(id.indexOf('/'), 0)) || id;
+  // Trimmed and case-blind, as the runner compares the models themselves (login-check.mjs, worker.mjs; CEA-27 R19).
+  const providerOf = id => { const s = String(id).trim(); return s.slice(0, Math.max(s.indexOf('/'), 0)) || s; };
   const provider = providerOf(actual);
-  if (provider === providerOf(requested)) return null;
+  if (provider.toLowerCase() === providerOf(requested).toLowerCase()) return null;
   return `ZCode switched to ${provider} (${actual}) instead of ${requested}: the Z.ai login does not work\n${LOGIN_HINT}`;
 }
 
