@@ -16,6 +16,7 @@ export const EXIT_CODES = Object.freeze({
   not_finished: 3,
   task_closed: 3,
   gh_missing: 3,
+  login_required: 3,
   not_found: 4,
 });
 

@@ -9,6 +9,7 @@ import { assertSupported, loadAdapter, resolveModel } from '../agents.mjs';
 import { RunnerError } from '../errors.mjs';
 import { prepareWorktree, repoLock, repoRoot, resolveBase, rollbackPrepare, samePath } from '../git.mjs';
 import { journal, taskDir } from '../journal.mjs';
+import { checkLogin } from '../login-check.mjs';
 import { normalizeText } from '../prompt.mjs';
 import { spawnWorker, testHold } from '../worker.mjs';
 import { waitedResult } from './result.mjs';
@@ -138,8 +139,16 @@ function prepare(ctx, task, opts, statement) {
 }
 
 /** @param {Record<string, any>} opts  parsed keys (runner/lib/cli.mjs) @param {object} ctx  createContext() */
+// A dead login fails every round; told before anything is made, the round is not spent. Other failures of the check
+// are left to the round itself: it reports them with its log.
+async function assertLogin(opts, ctx, { adapter, model, effort }) {
+  const login = await checkLogin({ agent: opts.agent, adapter, ctx, model, effort, remember: true });
+  if (login?.reason === 'login_required') throw new RunnerError('login_required', login.detail);
+}
+
 export async function run(opts, ctx) {
-  const { model, effort } = await validate(opts, ctx);
+  const valid = await validate(opts, ctx);
+  const { model, effort } = valid;
   const statement = fs.readFileSync(opts.statement);
   const store = ctx.store();
   const reply = (task, extra) => answer(ctx, task, store.getRound(task.task_id, 1), extra, opts);
@@ -147,6 +156,7 @@ export async function run(opts, ctx) {
   const known = store.findTaskByRequest(opts.request_id);
   if (known) return reply(known, { duplicate: true, replaced_failed: false });
   const repo = repoRoot(opts.repo ?? ctx.cwd);
+  await assertLogin(opts, ctx, valid);
   const created = newTask(opts, ctx, { repo, model, effort, statement });
   if (created.duplicate) return reply(created.task, { duplicate: true, replaced_failed: false });
   return reply(prepare(ctx, created.task, opts, statement), { duplicate: false, replaced_failed: created.replaced_failed });

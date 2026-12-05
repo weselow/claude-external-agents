@@ -508,23 +508,31 @@ test('snapshot: a worktree HEAD off the task branch is head_moved in the round w
 });
 
 test('heartbeat goes on through snapshot and verify: a verify longer than the lost threshold is not lost_process', async t => {
-  // Tests shorten the liveness timings; the defaults are 15 s and 120 s.
-  const timing = { AGENT_TASK_TEST_HEARTBEAT_MS: '200', AGENT_TASK_TEST_LOST_AFTER_MS: '1500' };
-  const marker = 'verify-started.txt';
-  const s = setup(t, { task: { verify: [`node -e "require('fs').writeFileSync('${marker}', ''); setTimeout(() => {}, 5000)"`] } });
+  // Tests shorten the liveness timings; the defaults are 15 s and 120 s. Every wait below is for a condition
+  // with a wide ceiling, not a fixed interval: a loaded machine (the full parallel run) only makes it slower.
+  const lostAfter = 3000;
+  const timing = { AGENT_TASK_TEST_HEARTBEAT_MS: '200', AGENT_TASK_TEST_LOST_AFTER_MS: String(lostAfter) };
+  const [marker, release] = ['verify-started.txt', 'verify-release.txt'];
+  // The verify lasts until the test releases it (at most 2 min), so it cannot end before the status check.
+  const verify = `node -e "const fs = require('fs'); fs.writeFileSync('${marker}', ''); const end = Date.now() + 120000; `
+    + `const t = setInterval(() => { if (fs.existsSync('${release}') || Date.now() > end) clearInterval(t); }, 50)"`;
+  const s = setup(t, { task: { verify: [verify] } });
   s.scenario([session('s'), result(reportText())]);
   const n = s.open();
   await startWorker(t, s, n, timing);
-  assert.ok(await until(() => fs.existsSync(path.join(s.repo, marker))), 'verify runs');
-  await sleep(2500);
+  assert.ok(await until(() => fs.existsSync(path.join(s.repo, marker)), 60_000), 'verify runs');
+  const verifyAt = Date.now();
+  const beatAfter = ms => () => Date.parse(s.round(n).heartbeat_at) > verifyAt + ms;
+  assert.ok(await until(beatAfter(lostAfter), 60_000), 'the heartbeat goes on past the lost threshold during verify');
   runCli(['status', ID], { entry: s.plugin.entry, env: { ...s.env, ...timing } });
   assert.equal(s.round(n).status, 'running', 'a worker in verify keeps its heartbeat');
-  assert.ok(await until(() => s.round(n).status === 'completed', 20_000), s.round(n).status);
+  fs.writeFileSync(path.join(s.repo, release), '');
+  assert.ok(await until(() => s.round(n).status === 'completed', 60_000), s.round(n).status);
   assert.equal(s.result(n).checks.verify[0].passed, true);
 
-  // The shortened threshold is in effect: a heartbeat 2 s old is lost with it.
+  // The shortened threshold is in effect: a heartbeat twice as old as it (far below the default) is lost.
   const stale = s.open('new_session', { remarks: 'r' });
-  s.store.updateRound(ID, stale, { heartbeat_at: new Date(Date.now() - 2000).toISOString() });
+  s.store.updateRound(ID, stale, { heartbeat_at: new Date(Date.now() - 2 * lostAfter).toISOString() });
   runCli(['status', ID], { entry: s.plugin.entry, env: { ...s.env, ...timing } });
   assert.equal(s.round(stale).reason, 'lost_process');
 });
