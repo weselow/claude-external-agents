@@ -504,11 +504,22 @@ function finalOutcome(r) {
     usage: o.usage ?? r.live.usage ?? null, context: o.context ?? null };
 }
 
+// Message of the round commit (decision 18): the report summary, then a trailer naming task, round and outcome.
+// A report that does not parse leaves the trailer alone; saveReport warns report_format about it.
+function roundMessage(r, o) {
+  let summary = null;
+  try { summary = parseReport(o.report_text, loadReportSchema(path.join(r.ctx.pluginRoot, 'templates'))).json?.summary?.trim() || null; }
+  catch { /* no usable report: the trailer is the message */ }
+  const trailer = `agent-task: ${r.task.task_id} r${r.round.round}, ${o.status}${o.reason ? '/' + o.reason : ''}`;
+  return summary ? `${summary}\n\n${trailer}` : trailer;
+}
+
 /**
- * Snapshot into refs/agent-task/<task_id>/r<N> and the round diffs (git.mjs, section 7). A failure is the
+ * Snapshot into refs/agent-task/<task_id>/r<N> and the round diffs (git.mjs, section 7). On the task branch the
+ * snapshot is a commit there, authored by the executor <agent>/<model> (decision 18). A failure is the
  * warning snapshot_failed, never the end of the round; a snapshot whose diffs failed keeps its sha.
  */
-function takeSnapshot(r) {
+function takeSnapshot(r, o) {
   const { task, round } = r;
   const prev = round.round > 1 ? r.store.getRound(task.task_id, round.round - 1)?.snapshot_sha : null;
   // git.mjs logs one object per git command; runner.log takes (level, event, fields).
@@ -520,11 +531,13 @@ function takeSnapshot(r) {
   };
   let snap;
   try {
-    snap = git.snapshot({ worktree: task.worktree, task_id: task.task_id, name: `r${round.round}`, base_sha: task.base_sha,
-      branch: task.branch, identity: r.cfg?.git_identity, log });
+    const heads = r.store.listRounds(task.task_id).map(x => x.snapshot_sha).filter(Boolean);
+    const author = { name: `${task.agent}/${r.live.actual_model ?? task.model}`, email: `${task.agent}@agent-task` };
+    snap = git.snapshot({ worktree: task.worktree, task_id: task.task_id, name: `r${round.round}`, base_sha: task.base_sha, heads,
+      branch: task.branch, commit: { message: roundMessage(r, o), author }, identity: r.cfg?.git_identity, log });
   } catch (e) { return failed('snapshot', e); }
   r.warnings.push(...snap.warnings);
-  r.log('info', 'snapshot', { sha: snap.sha, ref: snap.ref });
+  r.log('info', 'snapshot', { sha: snap.sha, ref: snap.ref, on_branch: snap.on_branch });
   try {
     const diff = git.writeDiffs({ cwd: task.worktree, base_sha: task.base_sha, from_sha: prev ?? task.base_sha, to_sha: snap.sha, dir: r.dir, log });
     return { sha: snap.sha, diff };
@@ -587,7 +600,7 @@ async function conclude(r, { verify }) {
   // cancel, abort or reconciliation may finish the round meanwhile: their status, event and snapshot
   // stand. Closed before the snapshot: no snapshot of ours, it would move the ref r<N> off theirs.
   const early = closedRound(r);
-  const snap = early ? { sha: null, diff: null } : takeSnapshot(r);
+  const snap = early ? { sha: null, diff: null } : takeSnapshot(r, o);
   if (verify && !early) for (const command of r.task.verify ?? []) r.checks.verify.push(await runShell(r, command, `verify-${r.checks.verify.length + 1}.log`));
   let report;
   try { report = saveReport(r, o); } catch (e) {

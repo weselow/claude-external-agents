@@ -44,6 +44,7 @@ const CHECKS = {
   agents: [isObject, 'an object keyed by agent'],
   notify: [v => v === null || isObject(v), 'null or an object'],
   worker_launch: [v => ['auto', 'spawn', 'wmi'].includes(v), '"auto", "spawn" or "wmi"'],
+  gh_command: [v => Array.isArray(v) && v.length > 0 && v.every(isStr), 'a non-empty array: the program and its leading arguments'],
 };
 
 function validate(values, file) {

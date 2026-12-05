@@ -5,9 +5,9 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { prepareWorktree, snapshot, snapshotRef } from '../plugin/runner/lib/git.mjs';
+import { prepareWorktree, resetWorktree, snapshot, snapshotRef } from '../plugin/runner/lib/git.mjs';
 import { openStore } from '../plugin/runner/lib/store.mjs';
-import { git, pluginCopy, runCli, tmpDir } from './helpers.mjs';
+import { git, pluginCopy, repoRoot, runCli, tmpDir } from './helpers.mjs';
 
 const ID = 'CEA-99';
 
@@ -24,7 +24,9 @@ function makeRepo(repo) {
 
 // owner: 'runner' (own branch and worktree) or 'caller' (a ready .worktrees/<ID> on branch <ID>).
 // round: 'completed' (snapshot in refs/agent-task/<ID>/r1), 'running' or 'queued'.
-function setupTask(t, { owner = 'runner', round = 'completed' } = {}) {
+// commit: the round snapshot is a commit on the task branch, as the worker makes it (CEA-23).
+// empty: the round changes nothing, its snapshot is the base.
+function setupTask(t, { owner = 'runner', round = 'completed', commit = false, empty = false } = {}) {
   const dir = tmpDir(t, 'agent-task-cmd-');
   const repo = path.join(dir, 'repo');
   const base_sha = makeRepo(repo);
@@ -41,11 +43,12 @@ function setupTask(t, { owner = 'runner', round = 'completed' } = {}) {
       branch: prep.branch, worktree: prep.worktree, model: 'm', effort: null, title: 'T', timeout_sec: 60,
       max_rounds: 5, setup: null, verify: [], options: { worktree_owner: prep.worktree_owner } });
     store.openRound(ID, { request_id: 'r1', kind: 'first', after_round: 0 });
-    fs.writeFileSync(path.join(prep.worktree, 'work.txt'), 'done\n');
+    if (!empty) fs.writeFileSync(path.join(prep.worktree, 'work.txt'), 'done\n');
     let snap = null;
     if (round !== 'queued') store.startRound(ID, 1, { worker_pid: null });
     if (round === 'completed') {
-      snap = snapshot({ worktree: prep.worktree, task_id: ID, name: 'r1', base_sha, branch: prep.branch });
+      const round1 = commit ? { message: 'Сделал work.txt\n\nagent-task: CEA-99 r1, completed', author: { name: 'glm/m', email: 'glm@agent-task' } } : undefined;
+      snap = snapshot({ worktree: prep.worktree, task_id: ID, name: 'r1', base_sha, branch: prep.branch, commit: round1 });
       store.finishRound(ID, 1, { status: 'completed', snapshot_sha: snap.sha });
     }
     return { dir, repo, state, base_sha, ...prep, snap };
@@ -342,4 +345,246 @@ test('accept and abort on an empty state directory are not_found and do not crea
     assert.equal(r.json.error.code, 'not_found', args.join(' '));
     assert.equal(fs.existsSync(state), false, args.join(' ') + ': state root must not be created');
   }
+});
+
+// ---- CEA-23: round commits on the branch, accept --push --pr ----
+
+const FAKE_GH = path.join(repoRoot, 'test', 'fake-gh.mjs');
+
+function addOrigin(s) {
+  const bare = path.join(s.dir, 'origin.git');
+  git(s.dir, 'init', '-q', '--bare', bare);
+  git(s.repo, 'remote', 'add', 'origin', bare);
+  git(s.repo, 'push', '-q', 'origin', 'master');
+  return bare;
+}
+
+// The user config layer points gh_command at the fake gh (or at a missing program).
+function useGh(s, command = [process.execPath, FAKE_GH]) {
+  fs.writeFileSync(path.join(s.state, 'config.json'), JSON.stringify({ gh_command: command }));
+  return path.join(s.dir, 'gh-record.jsonl');
+}
+const ghCalls = file => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').map(l => JSON.parse(l)) : []);
+const cliEnv = (s, env, ...args) => runCli(args, { env: { AGENT_TASK_STATE_DIR: s.state, ...env } });
+
+test('CEA-23: abort after a round commit keeps it on the branch and does not warn head_moved', t => {
+  const s = setupTask(t, { commit: true });
+  assert.equal(branchSha(s), s.snap.sha, 'the round commit is on the branch');
+  const r = cli(s, 'abort', ID);
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(r.json.warnings, []);
+  assert.equal(branchSha(s), s.snap.sha);
+});
+
+test('CEA-23: accept --push sends the branch to origin; no PR', t => {
+  const s = setupTask(t, { commit: true });
+  const bare = addOrigin(s);
+  const r = cli(s, 'accept', ID, '--push');
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.json.pushed, true);
+  assert.equal(r.json.pr_url, null);
+  assert.equal(git(bare, 'rev-parse', 'refs/heads/' + s.branch), s.snap.sha);
+  assert.equal(git(bare, 'log', '-1', '--format=%an|%s', s.snap.sha), 'glm/m|Сделал work.txt');
+});
+
+test('CEA-23: accept --pr pushes and opens a PR through gh, never merges; an open PR is reused', t => {
+  const s = setupTask(t, { commit: true });
+  const bare = addOrigin(s);
+  const record = useGh(s);
+  fs.mkdirSync(path.join(s.state, 'tasks', ID, 'r1'), { recursive: true });
+  fs.writeFileSync(path.join(s.state, 'tasks', ID, 'r1', 'report.json'), JSON.stringify({ summary: 'Сделал work.txt' }));
+  const r = cliEnv(s, { FAKE_GH_RECORD: record }, 'accept', ID, '--pr');
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.json.pushed, true, '--pr includes --push');
+  assert.equal(r.json.pr_url, 'https://github.example/o/r/pull/7');
+  assert.equal(git(bare, 'rev-parse', 'refs/heads/' + s.branch), s.snap.sha);
+  const calls = ghCalls(record);
+  const create = calls.find(c => c.argv[0] === 'pr' && c.argv[1] === 'create');
+  assert.ok(create, JSON.stringify(calls));
+  const arg = k => create.argv[create.argv.indexOf(k) + 1];
+  assert.equal(arg('--head'), s.branch);
+  assert.equal(arg('--base'), 'master');
+  assert.equal(arg('--title'), 'T');
+  assert.match(create.stdin, /Сделал work\.txt/);
+  assert.ok(calls.every(c => !c.argv.includes('merge')), 'the runner never merges');
+
+  const again = setupTask(t, { commit: true });
+  addOrigin(again);
+  const rec2 = useGh(again);
+  const r2 = cliEnv(again, { FAKE_GH_RECORD: rec2, FAKE_GH_EXISTING: 'https://github.example/o/r/pull/3' }, 'accept', ID, '--pr', '--message', 'CEA-99: итог');
+  assert.equal(r2.code, 0, r2.stderr);
+  assert.equal(r2.json.pr_url, 'https://github.example/o/r/pull/3');
+  assert.ok(!ghCalls(rec2).some(c => c.argv[1] === 'create'), 'an open PR of the branch is not created again');
+});
+
+test('CEA-23: accept --pr without gh is gh_missing and changes nothing', t => {
+  const s = setupTask(t);
+  const bare = addOrigin(s);
+  useGh(s, [path.join(s.dir, 'no-such-gh.exe')]);
+  const r = cli(s, 'accept', ID, '--pr');
+  assert.equal(r.code, 3, r.stderr);
+  assert.equal(r.json.error.code, 'gh_missing');
+  assert.match(r.json.error.message, /gh/);
+  assert.equal(branchSha(s), s.base_sha, 'branch not moved');
+  assert.ok(fs.existsSync(s.worktree));
+  assert.equal(readStore(s, st => st.getTask(ID).state), 'open');
+  assert.equal(git(bare, 'branch', '--list', s.branch), '', 'nothing pushed');
+});
+
+test('CEA-23: accept --push without a remote origin is bad_args and changes nothing', t => {
+  const s = setupTask(t);
+  const r = cli(s, 'accept', ID, '--push');
+  assert.equal(r.code, 2, r.stderr);
+  assert.equal(r.json.error.code, 'bad_args');
+  assert.equal(branchSha(s), s.base_sha);
+  assert.equal(readStore(s, st => st.getTask(ID).state), 'open');
+});
+
+test('CEA-23: accept --message squashes the round commits into one commit on the base', t => {
+  const s = setupTask(t, { commit: true });
+  const r = cli(s, 'accept', ID, '--message', 'CEA-99: итог');
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(git(s.repo, 'log', '-1', '--format=%P|%an|%s', branchSha(s)), s.base_sha + '|glm/m|CEA-99: итог');
+});
+
+// One more finished round n as the worker makes it: a commit on the task branch; reset: revise --reset before it.
+function addRound(s, n, { file: name, reset = false }) {
+  const store = openStore(s.state);
+  try {
+    store.openRound(ID, { request_id: 'r' + n, kind: 'new_session', after_round: n - 1 });
+    if (reset) resetWorktree({ worktree: s.worktree, base_sha: s.base_sha });
+    store.startRound(ID, n, { worker_pid: null });
+    fs.writeFileSync(path.join(s.worktree, name), `round ${n}\n`);
+    const snap = snapshot({ worktree: s.worktree, task_id: ID, name: 'r' + n, base_sha: s.base_sha, branch: s.branch,
+      commit: { message: `Раунд ${n}`, author: { name: 'glm/m', email: 'glm@agent-task' } } });
+    store.finishRound(ID, n, { status: 'completed', snapshot_sha: snap.sha });
+    return snap;
+  } finally {
+    store.close();
+  }
+}
+
+const treeFiles = (s, sha) => git(s.repo, 'ls-tree', '--name-only', sha).split('\n').sort();
+const waitSec = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1100);
+
+test('CEA-23 R1: accept --message --pr repeated after a gh failure reuses the pushed commit and opens the PR', t => {
+  const s = setupTask(t, { commit: true });
+  const bare = addOrigin(s);
+  const record = useGh(s);
+  const r1 = cliEnv(s, { FAKE_GH_RECORD: record, FAKE_GH_FAIL_CREATE: '1' }, 'accept', ID, '--pr', '--message', 'CEA-99: итог');
+  assert.equal(r1.code, 1, r1.stdout);
+  assert.equal(r1.json.error.code, 'internal');
+  const pushed = git(bare, 'rev-parse', 'refs/heads/' + s.branch);
+  assert.equal(pushed, branchSha(s), 'push went through before gh failed');
+  assert.equal(readStore(s, st => st.getTask(ID).state), 'open');
+  waitSec(); // a new commit-tree a second later would get another SHA
+  const r2 = cliEnv(s, { FAKE_GH_RECORD: record }, 'accept', ID, '--pr', '--message', 'CEA-99: итог');
+  assert.equal(r2.code, 0, r2.stdout + r2.stderr);
+  assert.equal(r2.json.commit, pushed, 'the squash commit of the first try is reused');
+  assert.equal(r2.json.pr_url, 'https://github.example/o/r/pull/7');
+  assert.equal(git(bare, 'rev-parse', 'refs/heads/' + s.branch), pushed);
+  assert.equal(readStore(s, st => st.getTask(ID).state), 'accepted');
+});
+
+// accept --pr --message M whose gh pr create fails: the squash commit is on origin and on the branch.
+function failedPr(t) {
+  const s = setupTask(t, { commit: true });
+  const bare = addOrigin(s);
+  const record = useGh(s);
+  const r = cliEnv(s, { FAKE_GH_RECORD: record, FAKE_GH_FAIL_CREATE: '1' }, 'accept', ID, '--pr', '--message', 'CEA-99: итог');
+  assert.equal(r.code, 1, r.stdout);
+  assert.match(r.json.error.message, /repeat accept --pr/);
+  waitSec(); // a new commit-tree a second later would get another SHA
+  return { s, bare, record, pushed: git(bare, 'rev-parse', 'refs/heads/' + s.branch) };
+}
+
+test('CEA-23 R4: after a gh failure accept --pr without --message, as the hint says, reuses the pushed commit', t => {
+  const { s, bare, record, pushed } = failedPr(t);
+  const r = cliEnv(s, { FAKE_GH_RECORD: record }, 'accept', ID, '--pr');
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.equal(r.json.commit, pushed);
+  assert.equal(r.json.pr_url, 'https://github.example/o/r/pull/7');
+  assert.equal(git(bare, 'rev-parse', 'refs/heads/' + s.branch), pushed);
+  assert.equal(branchSha(s), pushed);
+  assert.equal(readStore(s, st => st.getTask(ID).state), 'accepted');
+});
+
+test('CEA-23 R4: after a gh failure another --message is bad_args and moves nothing; the same one still finishes', t => {
+  const { s, bare, record, pushed } = failedPr(t);
+  const r = cliEnv(s, { FAKE_GH_RECORD: record }, 'accept', ID, '--pr', '--message', 'CEA-99: другое');
+  assert.equal(r.code, 2, r.stdout + r.stderr);
+  assert.equal(r.json.error.code, 'bad_args');
+  assert.match(r.json.error.message, /same --message/);
+  assert.equal(branchSha(s), pushed, 'local branch not moved');
+  assert.equal(git(bare, 'rev-parse', 'refs/heads/' + s.branch), pushed, 'origin not touched');
+  assert.equal(readStore(s, st => st.getTask(ID).state), 'open');
+  const again = cliEnv(s, { FAKE_GH_RECORD: record }, 'accept', ID, '--pr', '--message', 'CEA-99: итог');
+  assert.equal(again.code, 0, again.stdout + again.stderr);
+  assert.equal(again.json.commit, pushed);
+});
+
+test('CEA-23 R4: the round commit pushed, then accept --push --message is bad_args: the push would not fast-forward', t => {
+  const s = setupTask(t, { commit: true });
+  const bare = addOrigin(s);
+  const record = useGh(s);
+  const r1 = cliEnv(s, { FAKE_GH_RECORD: record, FAKE_GH_FAIL_CREATE: '1' }, 'accept', ID, '--pr');
+  assert.equal(r1.code, 1, r1.stdout);
+  const r = cli(s, 'accept', ID, '--push', '--message', 'CEA-99: итог');
+  assert.equal(r.code, 2, r.stdout + r.stderr);
+  assert.equal(r.json.error.code, 'bad_args');
+  assert.equal(branchSha(s), s.snap.sha);
+  assert.equal(git(bare, 'rev-parse', 'refs/heads/' + s.branch), s.snap.sha);
+});
+
+test('CEA-23 R4: a refused push leaves the local branch where it was', t => {
+  const s = setupTask(t, { commit: true });
+  const bare = addOrigin(s);
+  git(s.repo, 'push', '-q', bare, s.snap.sha + ':refs/heads/' + s.branch);
+  git(s.repo, 'update-ref', '-d', 'refs/remotes/origin/' + s.branch); // a stale origin/<branch>: only git push sees the conflict
+  const r = cli(s, 'accept', ID, '--push', '--message', 'CEA-99: итог');
+  assert.equal(r.code, 1, r.stdout + r.stderr);
+  assert.equal(r.json.error.code, 'internal');
+  assert.equal(branchSha(s), s.snap.sha, 'branch not moved to the squash commit');
+  assert.equal(readStore(s, st => st.getTask(ID).state), 'open');
+});
+
+test('CEA-23 R2, R5: accept --message, --pr or --push of a round without changes is bad_args and changes nothing', t => {
+  const s = setupTask(t, { commit: true, empty: true });
+  const bare = addOrigin(s);
+  useGh(s);
+  for (const args of [['--message', 'CEA-99: итог'], ['--pr'], ['--push']]) {
+    const r = cli(s, 'accept', ID, ...args);
+    assert.equal(r.code, 2, args.join(' ') + ': ' + r.stdout);
+    assert.equal(r.json.error.code, 'bad_args');
+    assert.match(r.json.error.message, /no changes/);
+    assert.equal(branchSha(s), s.base_sha, 'branch not moved');
+    assert.equal(git(bare, 'branch', '--list', s.branch), '', 'nothing pushed');
+    assert.ok(fs.existsSync(s.worktree));
+    assert.equal(readStore(s, st => st.getTask(ID).state), 'open');
+  }
+});
+
+test('CEA-23 R3: accept --round 1 of two puts the branch on round 1; with --message the tree is round 1', t => {
+  for (const message of [undefined, 'CEA-99: только первый']) {
+    const s = setupTask(t, { commit: true });
+    addRound(s, 2, { file: 'second.txt' });
+    const r = cli(s, 'accept', ID, '--round', '1', ...(message ? ['--message', message] : []));
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.equal(r.json.round, 1);
+    assert.deepEqual(treeFiles(s, branchSha(s)), ['README.md', 'work.txt']);
+    if (message) assert.equal(git(s.repo, 'log', '-1', '--format=%P|%an|%s', branchSha(s)), s.base_sha + '|glm/m|' + message);
+    else assert.equal(branchSha(s), s.snap.sha);
+    assert.ok(git(s.repo, 'rev-parse', snapshotRef(ID, 'r2')), 'the later round stays in its ref');
+  }
+});
+
+test('CEA-23 R3: revise --reset, then accept --message: one commit on the base with only the reset round changes', t => {
+  const s = setupTask(t, { commit: true });
+  const snap2 = addRound(s, 2, { file: 'second.txt', reset: true });
+  assert.equal(git(s.repo, 'rev-parse', snap2.sha + '^'), s.base_sha, 'the reset round starts from the base');
+  const r = cli(s, 'accept', ID, '--message', 'CEA-99: заново');
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.equal(r.json.round, 2);
+  assert.equal(git(s.repo, 'log', '-1', '--format=%P|%an|%s', branchSha(s)), s.base_sha + '|glm/m|CEA-99: заново');
+  assert.deepEqual(treeFiles(s, branchSha(s)), ['README.md', 'second.txt']);
 });

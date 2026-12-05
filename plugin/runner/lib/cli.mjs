@@ -32,7 +32,7 @@ export const COMMANDS = {
     flags: { round: 'int', request_id: 'string', remarks: 'path', new_session: 'bool', reset: 'bool', timeout: 'int', wait: 'bool' },
     required: ['round', 'request_id', 'remarks'],
   },
-  accept: { positional: 'task_id', flags: { round: 'int', message: 'string', keep_worktree: 'bool' } },
+  accept: { positional: 'task_id', flags: { round: 'int', message: 'string', keep_worktree: 'bool', push: 'bool', pr: 'bool' } },
   abort: { positional: 'task_id', flags: { delete_branch: 'bool' } },
   worker: { flags: { task: 'task_id', round: 'int' }, required: ['task', 'round'] },
   cancel: { positional: 'task_id', flags: {} },
